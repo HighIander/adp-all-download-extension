@@ -1,40 +1,100 @@
-# ADP alles herunterladen
+# ADP Bulk Document Downloader
 
-Browser-Erweiterung für `https://adpworld.adp.com/`.
+Browser extension for `https://adpworld.adp.com/`.
 
-## Änderung in Version 1.3.0
+It adds a small control bar at the top-left of the ADP page, 250 px from the left edge. The bar contains:
 
-Diese Version behebt den Fall, der in der Diagnose sichtbar war:
+- **Download all** button
+- Start-date picker (**from**)
+- Cancel button while a download is running
+- Details button for the live log
+- Save diagnostics button if a diagnostic report is available
 
-- Die Tabelle kann jetzt auch verarbeitet werden, wenn keine klassischen Tabellenzeilen erkannt werden, aber direkte `DocDownload`-Links im DOM stehen.
-- Wenn keine Zeilen erkannt werden, nutzt die Erweiterung einen URL-only-Modus und lädt die gefundenen `DocDownload`-Links in visueller Reihenfolge.
-- Die Seitennavigation wurde robuster gemacht: Der Bereich `1 - 50 von ...` wird gezielt gesucht, damit nicht versehentlich der gesamte Seitencontainer als Paginator verwendet wird.
-- Das Protokoll zeigt jetzt pro Seite getrennt an: erkannte Tabellenzeilen, gefundene `DocDownload`-Links und tatsächlich verarbeitete Download-Einträge.
-- Die Diagnose listet bei URL-only-Modus die ersten gefundenen Links mit Kontext auf.
+The extension scans the ADP document table, follows pagination, collects direct `DocDownload` links, downloads the documents with the current ADP browser session, and creates one local ZIP file in the browser.
 
-Hinweis zum Datumsfilter: Wenn ADP die Zeilenstruktur nicht im DOM ablegt und einem Link deshalb kein Datum zugeordnet werden kann, wird der Link im URL-only-Modus trotz Datumsfilter übernommen. Das ist absichtlich konservativ, damit keine Dokumente unbemerkt fehlen. Der Report weist solche Fälle aus.
+## Compatibility
 
-## Installation in Chrome oder Edge
+The extension is intentionally implemented as a content-script-only WebExtension:
 
-1. ZIP entpacken.
-2. `chrome://extensions/` oder `edge://extensions/` öffnen.
-3. Entwicklermodus aktivieren.
-4. Die alte Version entfernen oder deaktivieren.
-5. **Entpackte Erweiterung laden** wählen.
-6. Den Ordner `adp-all-download-extension-v4` auswählen.
-7. ADP neu laden.
+- no background script
+- no `chrome.*` or `browser.*` API calls
+- Manifest V3
+- no external libraries
+- ZIP generation happens locally in `content.js`
 
-## Nutzung
+It is designed for current desktop versions of:
 
-- Auf der ADP-Dokumentseite erscheint oben links, 250 px vom linken Rand, der Button **alles herunterladen**.
-- Daneben kann ein Startdatum gewählt werden.
-- **Details** zeigt das Live-Protokoll.
-- **Diagnose speichern** erscheint, sobald ein Diagnosebericht vorliegt.
+- Google Chrome
+- Microsoft Edge
+- Mozilla Firefox
 
-## Technischer Ansatz
+Mobile browser extension support is browser- and platform-dependent and is not the primary target.
 
-Die Erweiterung injiziert keinen Code in die ADP-Seite selbst. Sie sucht nach direkten Links wie
+## Installation in Chrome or Edge
 
-`/AdpwAdpaWeb/DocDownload?Token=...&docid=...`
+1. Download and unzip the extension archive.
+2. Open `chrome://extensions/` or `edge://extensions/`.
+3. Enable **Developer mode**.
+4. Remove or disable any older version of this extension.
+5. Click **Load unpacked**.
+6. Select the unpacked folder `adp-all-download-extension-v5`.
+7. Reload the ADP page.
 
-und lädt diese per `fetch(..., credentials: "include")`. Die ZIP wird lokal im Browser erzeugt.
+## Installation in Firefox
+
+For temporary development installation:
+
+1. Download and unzip the extension archive.
+2. Open `about:debugging#/runtime/this-firefox`.
+3. Click **Load Temporary Add-on...**.
+4. Select the `manifest.json` file inside `adp-all-download-extension-v5`.
+5. Reload the ADP page.
+
+Note: temporary Firefox add-ons are removed when Firefox is restarted. For permanent installation, the extension must be packaged and signed according to Mozilla's normal extension distribution process.
+
+## Usage
+
+1. Open the ADP document page that shows the document table.
+2. Optionally select a start date in the **from** field.
+   - Empty date field: all detectable documents are downloaded.
+   - Date selected: documents with a detected document date before that date are skipped.
+3. Click **Download all**.
+4. Keep the tab open while the extension scans all visible pages and downloads the files.
+5. The browser downloads a ZIP file when processing is finished.
+
+The ZIP file contains all successfully downloaded documents. If there were skipped or failed items, the ZIP also contains `ADP_Download_Report.txt`.
+
+## Diagnostics
+
+Use **Details** to show the live processing log.
+
+If no document can be downloaded, the extension still creates a diagnostic ZIP. The diagnostic report includes:
+
+- detected table status
+- detected pagination status
+- number of detected document rows
+- number of detected `DocDownload` URLs
+- redacted URL examples
+- per-document download errors
+- browser and page metadata
+
+Sensitive `Token` and `docid` values are redacted in diagnostic reports.
+
+## Limitations
+
+The extension relies on the current authenticated ADP browser session. Downloads may fail if:
+
+- the ADP session has expired
+- ADP returns an HTML login/error page instead of a document
+- a document link is generated only after a user interaction that does not expose a direct `DocDownload` URL
+- browser or corporate security settings block blob downloads
+
+When ADP exposes direct `DocDownload` links but does not expose a reliable row structure, the extension uses a URL-only mode. In that mode, if a date cannot be assigned to a link, the link is included even when a date filter is set. This conservative behavior prevents silently missing documents; the report marks such cases.
+
+## License
+
+MIT License. See `LICENSE`.
+
+## Author
+
+Thomas Kluge

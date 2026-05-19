@@ -167,7 +167,7 @@
   }
 
   function makeUniqueName(name) {
-    const cleaned = safeFilePart(stripExtension(name), "adp_dokument");
+    const cleaned = safeFilePart(stripExtension(name), "adp_document");
     const extensionMatch = String(name || "").match(/\.([A-Za-z0-9]{1,8})$/u);
     const extension = extensionMatch ? extensionMatch[1].toLowerCase() : "pdf";
     let candidate = `${cleaned}.${extension}`;
@@ -182,10 +182,10 @@
 
   function buildFallbackFileName(rowInfo, ext) {
     const parts = [
-      rowInfo.date ? rowInfo.date.iso : "ohne_datum",
-      rowInfo.subject || "Dokument",
-      rowInfo.docType || "Typ",
-      rowInfo.company || "Firma",
+      rowInfo.date ? rowInfo.date.iso : "no_date",
+      rowInfo.subject || "Document",
+      rowInfo.docType || "Type",
+      rowInfo.company || "Company",
       rowInfo.personNo || "PersNr"
     ].map((part) => safeFilePart(part, "x"));
     return `${parts.join("_")}.${ext || "pdf"}`;
@@ -311,13 +311,13 @@
         .ok { color: #0b6b21; }
       </style>
       <div class="panel">
-        <button id="download" type="button">alles herunterladen</button>
-        <span class="hint">ab</span>
-        <input id="fromDate" type="date" title="Nur Dokumente mit Datum ab diesem Tag werden übernommen. Leer lassen = alles." />
-        <button id="cancel" class="cancel" type="button">Abbrechen</button>
-        <button id="details" class="secondary" type="button" title="Protokoll ein-/ausblenden">Details</button>
-        <button id="saveReport" class="secondary" type="button" style="display:none" title="Diagnosebericht als Textdatei herunterladen">Diagnose speichern</button>
-        <span id="status" class="status">bereit</span>
+        <button id="download" type="button">Download all</button>
+        <span class="hint">from</span>
+        <input id="fromDate" type="date" title="Only include documents dated on or after this date. Leave empty to download everything." />
+        <button id="cancel" class="cancel" type="button">Cancel</button>
+        <button id="details" class="secondary" type="button" title="Show/hide log">Details</button>
+        <button id="saveReport" class="secondary" type="button" style="display:none" title="Download diagnostic report as a text file">Save diagnostics</button>
+        <span id="status" class="status">ready</span>
       </div>
       <div id="log" class="log"></div>
     `;
@@ -335,12 +335,12 @@
         startDownload().catch(async (error) => {
           const message = errorMessage(error);
           state.ui.root.host.classList.add("adpzip-showlog");
-          log(`Abbruch durch Fehler: ${message}`, "error");
-          setStatus(`Fehler: ${message}`);
+          log(`Aborted with error: ${message}`, "error");
+          setStatus(`Error: ${message}`);
           try {
-            await downloadDiagnosticZip("Abbruch durch Fehler", { error });
+            await downloadDiagnosticZip("Aborted with error", { error });
           } catch (reportError) {
-            log(`Auch die Diagnose-ZIP konnte nicht erzeugt werden: ${errorMessage(reportError)}`, "error");
+            log(`Could not create the diagnostic ZIP either: ${errorMessage(reportError)}`, "error");
           }
           setBusy(false);
           state.running = false;
@@ -350,8 +350,8 @@
 
     cancelButton.addEventListener("click", () => {
       state.abortRequested = true;
-      log("Abbruch angefordert. Der aktuelle Download wird noch beendet.", "warn");
-      setStatus("Abbruch läuft …");
+      log("Cancel requested. The current download will finish first.", "warn");
+      setStatus("Canceling …");
     });
 
     detailsButton.addEventListener("click", () => {
@@ -359,7 +359,7 @@
     });
 
     saveReportButton.addEventListener("click", () => {
-      const report = state.lastDiagnosticReport || buildDiagnosticReport("manuell gespeichert", {});
+      const report = state.lastDiagnosticReport || buildDiagnosticReport("saved manually", {});
       downloadBlob(new Blob([report], { type: "text/plain;charset=utf-8" }), makeTextReportFileName());
     });
 
@@ -526,7 +526,7 @@
       }
       await sleep(250);
     }
-    throw new Error("Keine passende ADP-Dokumentliste gefunden. Es wurden weder Tabellenzeilen noch DocDownload-Links erkannt.");
+    throw new Error("No matching ADP document list found. Neither table rows nor DocDownload links were detected.");
   }
 
   function tableSignature() {
@@ -759,7 +759,7 @@
   async function maybeGoToFirstPage() {
     const paginator = findPaginator();
     if (!paginator) {
-      log("Keine Seitennavigation erkannt; es wird nur die aktuelle Tabelle verarbeitet.", "warn");
+      log("No pagination detected; only the current table will be processed.", "warn");
       return;
     }
     const range = getPaginatorRange(paginator);
@@ -768,7 +768,7 @@
     }
     const firstButton = findPaginatorButton("first");
     if (!firstButton) {
-      log("Startseite konnte nicht sicher erkannt werden; Verarbeitung beginnt auf der aktuellen Seite.", "warn");
+      log("The first page could not be identified safely; processing starts on the current page.", "warn");
       return;
     }
     const before = tableSignature();
@@ -1007,7 +1007,7 @@
 
   function errorMessage(error) {
     if (!error) {
-      return "unbekannter Fehler";
+      return "unknown error";
     }
     if (error instanceof Error) {
       return error.message || String(error);
@@ -1017,7 +1017,7 @@
 
   function describeElement(element) {
     if (!element) {
-      return "<kein Element>";
+      return "<no element>";
     }
     const parts = [];
     parts.push(element.tagName ? element.tagName.toLowerCase() : "element");
@@ -1059,9 +1059,9 @@
     const candidates = getDownloadCandidatesForDiagnostics(rowInfo).slice(0, 6);
     const candidateText = candidates.length
       ? candidates.map((candidate) => `score=${candidate.score}, disabled=${candidate.disabled}, ${candidate.description}`).join(" || ")
-      : "keine klickbaren Elemente in der Zeile erkannt";
-    const urlsText = rowUrls.length ? rowUrls.join(" | ") : "keine DocDownload-URL in der Zeile erkannt";
-    return `${urlsText}; Klick-Kandidaten: ${candidateText}`;
+      : "no clickable elements detected in the row";
+    const urlsText = rowUrls.length ? rowUrls.join(" | ") : "no DocDownload URL detected in the row";
+    return `${urlsText}; click candidates: ${candidateText}`;
   }
 
   function collectOrderedDownloadUrlItemsFromElement(rootElement) {
@@ -1143,7 +1143,7 @@
       "DEUEV-SV-Bescheinigungen",
       "Elster-Lohn"
     ];
-    const subject = knownSubjects.find((candidate) => text.toLowerCase().includes(candidate.toLowerCase())) || "Dokument";
+    const subject = knownSubjects.find((candidate) => text.toLowerCase().includes(candidate.toLowerCase())) || "Document";
     const cells = container ? getCells(container) : [];
 
     return {
@@ -1186,18 +1186,18 @@
     const paginator = findPaginator();
     const pageUrls = table ? collectOrderedDownloadUrlsFromElement(table) : [];
 
-    lines.push("ADP Download Diagnose");
-    lines.push(`Erstellt: ${new Date().toISOString()}`);
-    lines.push(`Grund: ${reason || "nicht angegeben"}`);
-    lines.push(`Seite: ${location.origin}${location.pathname}`);
-    lines.push(`Seitentitel: ${document.title || ""}`);
+    lines.push("ADP Download Diagnostics");
+    lines.push(`Created: ${new Date().toISOString()}`);
+    lines.push(`Reason: ${reason || "not specified"}`);
+    lines.push(`Page: ${location.origin}${location.pathname}`);
+    lines.push(`Page title: ${document.title || ""}`);
     lines.push(`Browser: ${navigator.userAgent}`);
-    lines.push(`Content-Script-Version: 1.3.0`);
+    lines.push(`Content-Script-Version: 1.4.0`);
     lines.push("");
 
     if (extra.error) {
-      lines.push("Fehler");
-      lines.push(`- Nachricht: ${errorMessage(extra.error)}`);
+      lines.push("Error");
+      lines.push(`- Message: ${errorMessage(extra.error)}`);
       if (extra.error && extra.error.stack) {
         lines.push(`- Stack: ${String(extra.error.stack).slice(0, 4000)}`);
       }
@@ -1205,29 +1205,29 @@
     }
 
     if (extra.summary) {
-      lines.push("Zusammenfassung");
+      lines.push("Summary");
       for (const [key, value] of Object.entries(extra.summary)) {
         lines.push(`- ${key}: ${value}`);
       }
       lines.push("");
     }
 
-    lines.push("Erkannte Tabelle");
-    lines.push(`- Tabelle gefunden: ${table ? "ja" : "nein"}`);
-    lines.push(`- Erkannte Zeilen: ${rows.length}`);
-    lines.push(`- Paginator: ${paginator ? cleanText(paginator.textContent).slice(0, 500) : "nicht erkannt"}`);
-    lines.push(`- DocDownload-URLs in erkannter Tabelle: ${pageUrls.length}`);
+    lines.push("Detected table");
+    lines.push(`- Table found: ${table ? "yes" : "no"}`);
+    lines.push(`- Detected rows: ${rows.length}`);
+    lines.push(`- Paginator: ${paginator ? cleanText(paginator.textContent).slice(0, 500) : "not detected"}`);
+    lines.push(`- DocDownload URLs in detected table: ${pageUrls.length}`);
     pageUrls.slice(0, 20).forEach((url, index) => lines.push(`  ${index + 1}. ${redactSensitiveUrl(url)}`));
     lines.push("");
 
-    lines.push("Erste erkannte Zeilen");
+    lines.push("First detected rows");
     rows.slice(0, 10).forEach((rowInfo, index) => {
-      lines.push(`${index + 1}. Datum=${rowInfo.date ? rowInfo.date.iso : "nicht erkannt"}; Firma=${rowInfo.company || ""}; PersNr=${rowInfo.personNo || ""}; Typ=${rowInfo.docType || ""}; Betreff=${rowInfo.subject || ""}; Seiten=${rowInfo.pages || ""}`);
+      lines.push(`${index + 1}. Date=${rowInfo.date ? rowInfo.date.iso : "not detected"}; Company=${rowInfo.company || ""}; PersonNo=${rowInfo.personNo || ""}; Type=${rowInfo.docType || ""}; Subject=${rowInfo.subject || ""}; Pages=${rowInfo.pages || ""}`);
       const rowUrls = collectDownloadUrls(rowInfo.element).map(redactSensitiveUrl);
-      lines.push(`   URLs: ${rowUrls.length ? rowUrls.join(" | ") : "keine"}`);
+      lines.push(`   URLs: ${rowUrls.length ? rowUrls.join(" | ") : "none"}`);
       const candidates = getDownloadCandidatesForDiagnostics(rowInfo).slice(0, 4);
       if (candidates.length) {
-        lines.push("   Klick-Kandidaten:");
+        lines.push("   Click candidates:");
         candidates.forEach((candidate) => {
           lines.push(`   - score=${candidate.score}, disabled=${candidate.disabled}, ${candidate.description}`);
         });
@@ -1235,42 +1235,42 @@
     });
     if (rows.length === 0 && downloadItems.length > 0) {
       lines.push("");
-      lines.push("Erste URL-only-Einträge");
+      lines.push("First URL-only entries");
       downloadItems.slice(0, 10).forEach((rowInfo, index) => {
-        lines.push(`${index + 1}. Datum=${rowInfo.date ? rowInfo.date.iso : "nicht erkannt"}; Typ=${rowInfo.docType || ""}; Betreff=${rowInfo.subject || ""}; URL=${redactSensitiveUrl(rowInfo.directUrl || "")}`);
+        lines.push(`${index + 1}. Date=${rowInfo.date ? rowInfo.date.iso : "not detected"}; Type=${rowInfo.docType || ""}; Subject=${rowInfo.subject || ""}; URL=${redactSensitiveUrl(rowInfo.directUrl || "")}`);
         if (rowInfo.rawText) {
-          lines.push(`   Kontext: ${rowInfo.rawText.slice(0, 300)}`);
+          lines.push(`   Context: ${rowInfo.rawText.slice(0, 300)}`);
         }
       });
     }
     lines.push("");
 
     if (extra.failures && extra.failures.length) {
-      lines.push("Download-Fehler");
+      lines.push("Download errors");
       extra.failures.forEach((failure, index) => {
         const row = failure.rowInfo || {};
-        lines.push(`${index + 1}. ${row.date ? row.date.iso : "ohne Datum"} | ${row.subject || row.docType || "Zeile"}: ${errorMessage(failure.error)}`);
+        lines.push(`${index + 1}. ${row.date ? row.date.iso : "no date"} | ${row.subject || row.docType || "Row"}: ${errorMessage(failure.error)}`);
         if (row.element) {
-          lines.push(`   Diagnose: ${describeDownloadProblem(row)}`);
+          lines.push(`   Diagnosis: ${describeDownloadProblem(row)}`);
         }
       });
       lines.push("");
     }
 
-    lines.push("Protokoll");
+    lines.push("Log");
     for (const entry of state.diagnostics) {
       lines.push(`[${entry.time}] ${entry.level.toUpperCase()}: ${entry.message}`);
     }
 
     lines.push("");
-    lines.push("Hinweis: Token und docid in URLs werden im Diagnosebericht redigiert. Die ZIP wird lokal im Browser erzeugt.");
+    lines.push("Note: Token and docid values in URLs are redacted in diagnostic reports. The ZIP is created locally in the browser.");
     return lines.join("\n");
   }
 
   function makeTextReportFileName() {
     const stamp = new Date();
     const dateStamp = `${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, "0")}${String(stamp.getDate()).padStart(2, "0")}_${String(stamp.getHours()).padStart(2, "0")}${String(stamp.getMinutes()).padStart(2, "0")}${String(stamp.getSeconds()).padStart(2, "0")}`;
-    return `ADP_Download_Diagnose_${dateStamp}.txt`;
+    return `ADP_Download_Diagnostics_${dateStamp}.txt`;
   }
 
   function makeDiagnosticZipFileName() {
@@ -1284,7 +1284,7 @@
       state.ui.saveReportButton.style.display = "inline-block";
     }
     const zip = new ZipStore();
-    zip.addFile("ADP_Download_Diagnose.txt", new TextEncoder().encode(report));
+    zip.addFile("ADP_Download_Diagnostics.txt", new TextEncoder().encode(report));
     downloadBlob(zip.build(), makeDiagnosticZipFileName());
   }
 
@@ -1336,7 +1336,7 @@
         }
       });
     } catch (error) {
-      throw new Error(`fetch() fehlgeschlagen für ${redactSensitiveUrl(url)}: ${errorMessage(error)}`);
+      throw new Error(`fetch() failed for ${redactSensitiveUrl(url)}: ${errorMessage(error)}`);
     }
 
     const contentType = response.headers.get("content-type") || "application/octet-stream";
@@ -1345,15 +1345,15 @@
     try {
       bytes = new Uint8Array(await response.arrayBuffer());
     } catch (error) {
-      throw new Error(`Antwort konnte nicht gelesen werden: ${errorMessage(error)}; HTTP ${response.status} ${response.statusText}; Content-Type=${contentType}`);
+      throw new Error(`Response could not be read: ${errorMessage(error)}; HTTP ${response.status} ${response.statusText}; Content-Type=${contentType}`);
     }
 
     const sampleText = new TextDecoder("utf-8", { fatal: false }).decode(bytes.slice(0, Math.min(bytes.length, 800))).replace(/\s+/g, " ").trim();
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status} ${response.statusText}; Content-Type=${contentType}; URL=${redactSensitiveUrl(response.url || url)}; Antwortanfang="${sampleText.slice(0, 300)}"`);
+      throw new Error(`HTTP ${response.status} ${response.statusText}; Content-Type=${contentType}; URL=${redactSensitiveUrl(response.url || url)}; Response start="${sampleText.slice(0, 300)}"`);
     }
     if (bytes.length === 0) {
-      throw new Error(`Leere Datei empfangen; Content-Type=${contentType}; URL=${redactSensitiveUrl(response.url || url)}`);
+      throw new Error(`Empty file received; Content-Type=${contentType}; URL=${redactSensitiveUrl(response.url || url)}`);
     }
 
     // A common failure mode is that the session expired and ADP returns an HTML
@@ -1362,7 +1362,7 @@
     if (lowerType.includes("text/html")) {
       const lowerSample = sampleText.toLowerCase();
       if (lowerSample.includes("<html") || lowerSample.includes("<!doctype") || lowerSample.includes("login") || lowerSample.includes("signin")) {
-        throw new Error(`ADP lieferte HTML statt eines Dokuments; vermutlich Sitzung abgelaufen, fehlende Berechtigung oder ungültiger Token. Content-Type=${contentType}; Antwortanfang="${sampleText.slice(0, 300)}"`);
+        throw new Error(`ADP returned HTML instead of a document; the session may have expired, permission may be missing, or the token may be invalid. Content-Type=${contentType}; Response start="${sampleText.slice(0, 300)}"`);
       }
     }
 
@@ -1372,10 +1372,10 @@
   async function loadDocumentForRow(rowInfo) {
     const url = findDirectDownloadUrl(rowInfo);
     if (!url) {
-      throw new Error(`kein direkter DocDownload-Link verwendbar. ${describeDownloadProblem(rowInfo)}`);
+      throw new Error(`no usable direct DocDownload link. ${describeDownloadProblem(rowInfo)}`);
     }
 
-    log(`URL erkannt: ${redactSensitiveUrl(url)}`);
+    log(`URL detected: ${redactSensitiveUrl(url)}`);
     const result = await fetchBytesFromUrl(url);
     const dispositionName = parseContentDispositionFilename(result.contentDisposition);
     const ext = dispositionName
@@ -1388,7 +1388,7 @@
   function makeZipFileName(fromDate) {
     const stamp = new Date();
     const dateStamp = `${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, "0")}${String(stamp.getDate()).padStart(2, "0")}_${String(stamp.getHours()).padStart(2, "0")}${String(stamp.getMinutes()).padStart(2, "0")}`;
-    return fromDate ? `ADP_Dokumente_ab_${fromDate.iso}_${dateStamp}.zip` : `ADP_Dokumente_alle_${dateStamp}.zip`;
+    return fromDate ? `ADP_Documents_from_${fromDate.iso}_${dateStamp}.zip` : `ADP_Documents_all_${dateStamp}.zip`;
   }
 
   function downloadBlob(blob, fileName) {
@@ -1399,7 +1399,7 @@
     link.style.display = "none";
     const downloadParent = document.body || document.documentElement;
     if (!downloadParent) {
-      throw new Error("Dokument ist noch nicht bereit; ZIP-Download konnte nicht gestartet werden.");
+      throw new Error("Document is not ready yet; ZIP download could not be started.");
     }
     downloadParent.appendChild(link);
     link.click();
@@ -1419,11 +1419,11 @@
     state.ui.saveReportButton.style.display = "none";
     state.ui.root.host.classList.add("adpzip-showlog");
     setBusy(true);
-    setStatus("läuft …");
+    setStatus("running …");
 
     const fromDate = parseIsoDate(state.ui.dateInput.value);
     if (state.ui.dateInput.value && !fromDate) {
-      throw new Error("Ungültiges Startdatum.");
+      throw new Error("Invalid start date.");
     }
 
     const docs = [];
@@ -1433,7 +1433,7 @@
     let includedWithoutDateDespiteFilter = 0;
     let inspectedRows = 0;
 
-    log(fromDate ? `Filter: Dokumentdatum ab ${fromDate.iso}` : "Filter: kein Datum gesetzt, es werden alle erkennbaren Dokumente geladen.");
+    log(fromDate ? `Filter: document date from ${fromDate.iso}` : "Filter: no date set; all detectable documents will be downloaded.");
     await waitForTable();
     await maybeGoToFirstPage();
 
@@ -1446,7 +1446,7 @@
       const table = await waitForTable();
       const signature = tableSignature();
       if (seenPageSignatures.has(signature)) {
-        log("Seitensignatur wiederholt sich; Verarbeitung wird beendet, um eine Endlosschleife zu vermeiden.", "warn");
+        log("Page signature repeated; stopping to avoid an endless loop.", "warn");
         break;
       }
       seenPageSignatures.add(signature);
@@ -1455,8 +1455,8 @@
       const pageUrls = collectOrderedDownloadUrlsFromElement(table);
       const items = extractDownloadItems(table);
       const range = getPaginatorRange(findPaginator());
-      const pageSummary = `${rows.length} Tabellenzeilen, ${pageUrls.length} DocDownload-Link(s), ${items.length} Download-Einträge`;
-      log(range ? `Seite ${pageIndex} (${range.start}-${range.end} von ${range.total}): ${pageSummary}.` : `Seite ${pageIndex}: ${pageSummary}.`);
+      const pageSummary = `${rows.length} table row(s), ${pageUrls.length} DocDownload link(s), ${items.length} download item(s)`;
+      log(range ? `Page ${pageIndex} (${range.start}-${range.end} of ${range.total}): ${pageSummary}.` : `Page ${pageIndex}: ${pageSummary}.`);
 
       for (const rowInfo of items) {
         if (state.abortRequested) {
@@ -1467,7 +1467,7 @@
           if (!rowInfo.date) {
             if (rowInfo.urlOnly && rowInfo.directUrl) {
               includedWithoutDateDespiteFilter += 1;
-              log(`Kein Datum zum Link ${inspectedRows} erkannt; wird wegen URL-only-Modus trotz Datumsfilter übernommen.`, "warn");
+              log(`No date detected for link ${inspectedRows}; included despite the date filter because URL-only mode is active.`, "warn");
             } else {
               skippedNoDate += 1;
               continue;
@@ -1478,15 +1478,15 @@
           }
         }
 
-        const label = `${rowInfo.date ? rowInfo.date.iso : "ohne Datum"} / ${rowInfo.subject || rowInfo.docType || `Zeile ${rowInfo.index + 1}`}`;
+        const label = `${rowInfo.date ? rowInfo.date.iso : "no date"} / ${rowInfo.subject || rowInfo.docType || `Row ${rowInfo.index + 1}`}`;
         try {
-          setStatus(`lade ${docs.length + 1} …`);
+          setStatus(`downloading ${docs.length + 1} …`);
           const doc = await loadDocumentForRow(rowInfo);
           docs.push(doc);
           log(`OK: ${label} -> ${doc.name} (${Math.round(doc.bytes.length / 1024)} KiB)`, "ok");
         } catch (error) {
           failures.push({ rowInfo, error });
-          log(`Fehler: ${label}: ${error && error.message ? error.message : error}`, "error");
+          log(`Error: ${label}: ${error && error.message ? error.message : error}`, "error");
         }
         await sleep(CFG.rowPauseMs);
       }
@@ -1504,48 +1504,48 @@
       nextButton.click();
       const changed = await waitForTableChange(before);
       if (!changed) {
-        log("Nächste Seite wurde angeklickt, aber die Tabelle änderte sich nicht sicher. Verarbeitung wird beendet.", "warn");
+        log("The next-page button was clicked, but the table did not change reliably. Processing stops.", "warn");
         break;
       }
     }
 
     if (docs.length === 0) {
-      const details = failures.length > 0 ? ` ${failures.length} Download-Versuche fehlgeschlagen.` : "";
+      const details = failures.length > 0 ? ` ${failures.length} download attempt(s) failed.` : "";
       const summary = {
-        "Geprüfte Zeilen": inspectedRows,
-        "Dateien in ZIP": docs.length,
-        "Übersprungen wegen Datum": skippedByDate,
-        "Übersprungen ohne erkennbares Datum": skippedNoDate,
-        "Ohne Datum trotz Filter aufgenommen": includedWithoutDateDespiteFilter,
-        "Download-Fehler": failures.length,
-        "Abbruch angefordert": state.abortRequested ? "ja" : "nein"
+        "Inspected rows": inspectedRows,
+        "Files in ZIP": docs.length,
+        "Skipped by date": skippedByDate,
+        "Skipped without detectable date": skippedNoDate,
+        "Included without date despite filter": includedWithoutDateDespiteFilter,
+        "Download errors": failures.length,
+        "Cancel requested": state.abortRequested ? "yes" : "no"
       };
-      setStatus(failures.length ? `keine Dateien: ${failures.length} Fehler` : "keine passenden Dateien");
-      log(`Keine Dokumente übernommen. Geprüfte Zeilen: ${inspectedRows}, wegen Datum übersprungen: ${skippedByDate}, ohne Datum übersprungen: ${skippedNoDate}.${details}`, failures.length ? "error" : "warn");
-      await downloadDiagnosticZip("Keine Dokumente konnten geladen werden", { summary, failures });
-      log("Diagnose-ZIP wurde erzeugt. Diese enthält die genaue Fehlerliste und die erkannten Tabellen-/Download-Elemente.", "warn");
+      setStatus(failures.length ? `no files: ${failures.length} error(s)` : "no matching files");
+      log(`No documents included. Inspected rows: ${inspectedRows}, skipped by date: ${skippedByDate}, skipped without date: ${skippedNoDate}.${details}`, failures.length ? "error" : "warn");
+      await downloadDiagnosticZip("No documents could be downloaded", { summary, failures });
+      log("Diagnostic ZIP was created. It contains the detailed error list and detected table/download elements.", "warn");
       setBusy(false);
       state.running = false;
       return;
     }
 
-    setStatus("erstelle ZIP …");
+    setStatus("creating ZIP …");
     const zip = new ZipStore();
     for (const doc of docs) {
       zip.addFile(doc.name, doc.bytes);
     }
     if (failures.length > 0 || skippedByDate > 0 || skippedNoDate > 0 || includedWithoutDateDespiteFilter > 0 || state.abortRequested) {
       const summary = {
-        "Filter ab Datum": fromDate ? fromDate.iso : "kein Filter",
-        "Geprüfte Zeilen": inspectedRows,
-        "Dateien in ZIP": docs.length,
-        "Übersprungen wegen Datum": skippedByDate,
-        "Übersprungen ohne erkennbares Datum": skippedNoDate,
-        "Ohne Datum trotz Filter aufgenommen": includedWithoutDateDespiteFilter,
-        "Download-Fehler": failures.length,
-        "Abbruch angefordert": state.abortRequested ? "ja" : "nein"
+        "Date filter from": fromDate ? fromDate.iso : "no filter",
+        "Inspected rows": inspectedRows,
+        "Files in ZIP": docs.length,
+        "Skipped by date": skippedByDate,
+        "Skipped without detectable date": skippedNoDate,
+        "Included without date despite filter": includedWithoutDateDespiteFilter,
+        "Download errors": failures.length,
+        "Cancel requested": state.abortRequested ? "yes" : "no"
       };
-      const report = buildDiagnosticReport("Teilweiser Download mit Bericht", { summary, failures });
+      const report = buildDiagnosticReport("Partial download with report", { summary, failures });
       state.lastDiagnosticReport = report;
       if (state.ui && state.ui.saveReportButton) {
         state.ui.saveReportButton.style.display = "inline-block";
@@ -1555,10 +1555,10 @@
     const blob = zip.build();
     const zipName = makeZipFileName(fromDate);
     downloadBlob(blob, zipName);
-    setStatus(state.abortRequested ? `abgebrochen: ${docs.length} Dateien` : `fertig: ${docs.length} Dateien`);
-    log(`ZIP erzeugt: ${zipName} (${docs.length} Dateien).`, "ok");
+    setStatus(state.abortRequested ? `canceled: ${docs.length} file(s)` : `done: ${docs.length} file(s)`);
+    log(`ZIP created: ${zipName} (${docs.length} file(s)).`, "ok");
     if (failures.length > 0) {
-      log(`${failures.length} Dokument(e) konnten nicht geladen werden; Details stehen im Report in der ZIP.`, "warn");
+      log(`${failures.length} document(s) could not be downloaded; details are in the report inside the ZIP.`, "warn");
     }
     setBusy(false);
     state.running = false;
