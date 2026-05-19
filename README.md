@@ -37,7 +37,7 @@ Mobile browser extension support is browser- and platform-dependent and is not t
 3. Enable **Developer mode**.
 4. Remove or disable any older version of this extension.
 5. Click **Load unpacked**.
-6. Select the unpacked folder `adp-all-download-extension-v6`.
+6. Select the unpacked folder `adp-all-download-extension-v8`.
 7. Reload the ADP page.
 
 ## Installation in Firefox
@@ -47,14 +47,14 @@ For temporary development installation:
 1. Download and unzip the extension archive.
 2. Open `about:debugging#/runtime/this-firefox`.
 3. Click **Load Temporary Add-on...**.
-4. Select the `manifest.json` file inside `adp-all-download-extension-v6`.
+4. Select the `manifest.json` file inside `adp-all-download-extension-v8`.
 5. Reload the ADP page.
 
 Note: temporary Firefox add-ons are removed when Firefox is restarted. For permanent installation, the extension must be packaged and signed according to Mozilla's normal extension distribution process.
 
 ## Usage
 
-1. Open the ADP document page that shows the document table.
+1. Open the ADP document page that shows either the document table or the ePayslip overview card. If only the overview card is visible, the extension clicks the **All documents** / **Alle Dokumente** button first and then resumes the ZIP download automatically.
 2. Optionally select a start date in the **from** field.
    - Empty date field: all detectable documents are downloaded.
    - Date selected: documents with a detected document date before that date are skipped.

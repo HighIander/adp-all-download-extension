@@ -8,7 +8,9 @@
     tableWaitMs: 20000,
     captureTimeoutMs: 10000,
     maxPages: 1000,
-    rowPauseMs: 120
+    rowPauseMs: 120,
+    pendingResumeKey: "adpBulkDownloaderPendingResume",
+    pendingResumeMaxAgeMs: 2 * 60 * 1000
   };
 
   const state = {
@@ -22,6 +24,50 @@
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function readPendingResume() {
+    try {
+      const raw = window.sessionStorage.getItem(CFG.pendingResumeKey);
+      if (!raw) {
+        return null;
+      }
+      const parsed = JSON.parse(raw);
+      const createdAt = Number(parsed.createdAt || 0);
+      if (!createdAt || Date.now() - createdAt > CFG.pendingResumeMaxAgeMs) {
+        window.sessionStorage.removeItem(CFG.pendingResumeKey);
+        return null;
+      }
+      return {
+        createdAt,
+        fromDateIso: typeof parsed.fromDateIso === "string" ? parsed.fromDateIso : "",
+        attempts: Number.isFinite(Number(parsed.attempts)) ? Number(parsed.attempts) : 0
+      };
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function writePendingResume(fromDate) {
+    try {
+      const existing = readPendingResume();
+      const payload = {
+        createdAt: Date.now(),
+        fromDateIso: fromDate && fromDate.iso ? fromDate.iso : "",
+        attempts: existing ? existing.attempts + 1 : 1
+      };
+      window.sessionStorage.setItem(CFG.pendingResumeKey, JSON.stringify(payload));
+    } catch (_error) {
+      // Session storage may be unavailable in hardened browser configurations.
+    }
+  }
+
+  function clearPendingResume() {
+    try {
+      window.sessionStorage.removeItem(CFG.pendingResumeKey);
+    } catch (_error) {
+      // Session storage may be unavailable in hardened browser configurations.
+    }
   }
 
   function cleanText(value) {
@@ -239,6 +285,22 @@
     updateDetailsButton();
   }
 
+  async function handleStartError(error) {
+    const message = errorMessage(error);
+    clearPendingResume();
+    state.ui.root.host.classList.add("adpzip-showlog");
+    updateDetailsButton();
+    log(`Aborted with error: ${message}`, "error");
+    setStatus(`Error: ${message}`);
+    try {
+      await downloadDiagnosticZip("Aborted with error", { error });
+    } catch (reportError) {
+      log(`Could not create the diagnostic ZIP either: ${errorMessage(reportError)}`, "error");
+    }
+    setBusy(false);
+    state.running = false;
+  }
+
   function installUi() {
     if (document.getElementById("adp-zip-ui-host")) {
       return;
@@ -284,6 +346,7 @@
           font-weight: 700;
           white-space: nowrap;
         }
+        #download { background: #4267d5; border-color: #4267d5; }
         button:hover:not(:disabled) { filter: brightness(1.08); }
         button:disabled { opacity: 0.55; cursor: default; }
         input[type="date"] {
@@ -348,20 +411,7 @@
 
     button.addEventListener("click", () => {
       if (!state.running) {
-        startDownload().catch(async (error) => {
-          const message = errorMessage(error);
-          state.ui.root.host.classList.add("adpzip-showlog");
-          updateDetailsButton();
-          log(`Aborted with error: ${message}`, "error");
-          setStatus(`Error: ${message}`);
-          try {
-            await downloadDiagnosticZip("Aborted with error", { error });
-          } catch (reportError) {
-            log(`Could not create the diagnostic ZIP either: ${errorMessage(reportError)}`, "error");
-          }
-          setBusy(false);
-          state.running = false;
-        });
+        startDownload().catch(handleStartError);
       }
     });
 
@@ -532,6 +582,69 @@
     });
   }
 
+  function hasUsableDocumentList() {
+    const table = findBestTable();
+    if (!table) {
+      return false;
+    }
+    const rows = extractRows(table);
+    const urls = collectOrderedDownloadUrlsFromElement(table);
+    return rows.length > 0 || urls.length > 0;
+  }
+
+  function findAllDocumentsEntryButton() {
+    const candidates = [];
+    for (const element of Array.from(document.querySelectorAll("button, [role='button'], a[href]"))) {
+      if (!isVisible(element) || isDisabled(element)) {
+        continue;
+      }
+      const visibleText = normalizeHeader(element.textContent || "");
+      const semanticText = getButtonSemanticText(element);
+      const text = `${visibleText} ${semanticText}`;
+      const matchesAllDocuments = /\balle\s+dokumente\b/i.test(text) || /\ball\s+documents\b/i.test(text);
+      if (!matchesAllDocuments) {
+        continue;
+      }
+
+      const rect = element.getBoundingClientRect();
+      let score = 0;
+      if (/\balle\s+dokumente\b/i.test(visibleText) || /\ball\s+documents\b/i.test(visibleText)) score += 20;
+      if (/\(\s*\d+\s*\)|\b\d+\b/.test(visibleText)) score += 5;
+      if (rect.width >= 80 && rect.height >= 24) score += 3;
+      score -= Math.min(10, Math.abs((rect.top + rect.height / 2) - (window.innerHeight / 2)) / 120);
+      candidates.push({ element, score });
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates.length ? candidates[0].element : null;
+  }
+
+  async function maybeOpenAllDocumentsView(fromDate) {
+    if (hasUsableDocumentList()) {
+      return;
+    }
+
+    const allDocumentsButton = findAllDocumentsEntryButton();
+    if (!allDocumentsButton) {
+      return;
+    }
+
+    log("Opening the all-documents view …");
+    writePendingResume(fromDate);
+    allDocumentsButton.scrollIntoView({ block: "center", inline: "center" });
+    allDocumentsButton.click();
+
+    const deadline = Date.now() + CFG.tableWaitMs;
+    while (Date.now() < deadline) {
+      if (hasUsableDocumentList()) {
+        clearPendingResume();
+        await sleep(CFG.waitAfterPageMs);
+        return;
+      }
+      await sleep(250);
+    }
+  }
+
   async function waitForTable() {
     const deadline = Date.now() + CFG.tableWaitMs;
     while (Date.now() < deadline) {
@@ -545,7 +658,7 @@
       }
       await sleep(250);
     }
-    throw new Error("No matching ADP document list found. Neither table rows nor DocDownload links were detected. Make sure you are in the view that displays 'All documents'!");
+    throw new Error("No matching ADP document list found. Neither table rows nor DocDownload links were detected.");
   }
 
   function tableSignature() {
@@ -1211,7 +1324,7 @@
     lines.push(`Page: ${location.origin}${location.pathname}`);
     lines.push(`Page title: ${document.title || ""}`);
     lines.push(`Browser: ${navigator.userAgent}`);
-    lines.push(`Content-Script-Version: 1.4.0`);
+    lines.push(`Content-Script-Version: 1.6.0`);
     lines.push("");
 
     if (extra.error) {
@@ -1454,7 +1567,9 @@
     let inspectedRows = 0;
 
     log(fromDate ? `Filter: document date from ${fromDate.iso}` : "Filter: no date set; all detectable documents will be downloaded.");
+    await maybeOpenAllDocumentsView(fromDate);
     await waitForTable();
+    clearPendingResume();
     await maybeGoToFirstPage();
 
     const seenPageSignatures = new Set();
@@ -1712,6 +1827,22 @@
     }
   }
 
+  function resumePendingDownloadIfNeeded() {
+    const pending = readPendingResume();
+    if (!pending || state.running || !state.ui) {
+      return;
+    }
+    if (pending.fromDateIso) {
+      state.ui.dateInput.value = pending.fromDateIso;
+    }
+    setStatus("resuming after opening all-documents view …");
+    window.setTimeout(() => {
+      if (!state.running && readPendingResume()) {
+        startDownload().catch(handleStartError);
+      }
+    }, 800);
+  }
+
   function boot() {
     if (!document.documentElement) {
       setTimeout(boot, 100);
@@ -1725,6 +1856,7 @@
     }
   });
     observer.observe(document.documentElement, { childList: true, subtree: true });
+    resumePendingDownloadIfNeeded();
   }
 
   boot();
