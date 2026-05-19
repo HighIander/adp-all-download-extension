@@ -31,7 +31,7 @@ Mobile browser extension support is browser- and platform-dependent and is not t
 
 ## Installation in Chrome or Edge
 
-1. Download and unzip the extension archive.
+1. Download the [latest release](https://github.com/HighIander/adp-all-download-extension/releases/tag/1.0) and unzip the extension archive.
 2. Open `chrome://extensions/` or `edge://extensions/`.
 3. Enable **Developer mode**.
 4. Remove or disable any older version of this extension.
@@ -43,7 +43,7 @@ Mobile browser extension support is browser- and platform-dependent and is not t
 
 For temporary development installation:
 
-1. Download and unzip the extension archive.
+1. Download the [latest release](https://github.com/HighIander/adp-all-download-extension/releases/tag/1.0) and unzip the extension archive.
 2. Open `about:debugging#/runtime/this-firefox`.
 3. Click **Load Temporary Add-on...**.
 4. Select the `manifest.json` file inside `adp-all-download-extension-v9`.
