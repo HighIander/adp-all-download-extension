@@ -2,8 +2,7 @@
   "use strict";
 
   const CFG = {
-    uiTopPx: 12,
-    uiLeftPx: 250,
+    uiBottomPx: 16,
     waitAfterClickMs: 250,
     waitAfterPageMs: 900,
     tableWaitMs: 20000,
@@ -108,7 +107,7 @@
     };
   }
 
-  function safeFilePart(value, fallback = "unbenannt") {
+  function safeFilePart(value, fallback = "unnamed") {
     const cleaned = cleanText(value)
       .replace(/[\\/:*?"<>|]+/g, "_")
       .replace(/[\u0000-\u001f\u007f]+/g, "_")
@@ -207,6 +206,7 @@
     line.className = `line ${level}`;
     state.ui.logBox.appendChild(line);
     state.ui.logBox.scrollTop = state.ui.logBox.scrollHeight;
+    updateDetailsButton();
   }
 
   function setStatus(message) {
@@ -217,6 +217,17 @@
     }
   }
 
+  function updateDetailsButton() {
+    if (!state.ui || !state.ui.detailsButton) {
+      return;
+    }
+    const isVisible = state.ui.root.host.classList.contains("adpzip-showlog");
+    const shouldShow = state.running || state.diagnostics.length > 0 || Boolean(state.lastDiagnosticReport);
+    state.ui.detailsButton.style.display = shouldShow ? "inline-block" : "none";
+    state.ui.detailsButton.textContent = isVisible ? "hide details" : "show details";
+    state.ui.detailsButton.title = isVisible ? "Hide processing log" : "Show processing log";
+  }
+
   function setBusy(busy) {
     if (!state.ui) {
       return;
@@ -225,6 +236,7 @@
     state.ui.dateInput.disabled = busy;
     state.ui.cancelButton.style.display = busy ? "inline-block" : "none";
     state.ui.root.host.classList.toggle("adpzip-busy", busy);
+    updateDetailsButton();
   }
 
   function installUi() {
@@ -235,8 +247,9 @@
     const host = document.createElement("div");
     host.id = "adp-zip-ui-host";
     host.style.position = "fixed";
-    host.style.top = `${CFG.uiTopPx}px`;
-    host.style.left = `${CFG.uiLeftPx}px`;
+    host.style.bottom = `${CFG.uiBottomPx}px`;
+    host.style.left = "50%";
+    host.style.transform = "translateX(-50%)";
     host.style.zIndex = "2147483647";
     host.style.fontFamily = "Arial, Helvetica, sans-serif";
     const uiParent = document.body || document.documentElement;
@@ -288,12 +301,15 @@
           font-weight: 600;
         }
         .status { min-width: 190px; max-width: 520px; overflow: hidden; text-overflow: ellipsis; color: #222; white-space: nowrap; }
+        .status:empty { display: none; }
         .log {
           display: none;
           position: absolute;
-          top: calc(100% + 6px);
-          left: 0;
+          bottom: calc(100% + 6px);
+          left: 50%;
+          transform: translateX(-50%);
           width: 560px;
+          max-width: calc(100vw - 32px);
           max-height: 240px;
           overflow: auto;
           padding: 8px;
@@ -304,7 +320,7 @@
           font: 12px/1.35 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
           color: #111;
         }
-        :host(.adpzip-busy) .log, :host(.adpzip-showlog) .log { display: block; }
+        :host(.adpzip-showlog) .log { display: block; }
         .line { margin: 0 0 3px 0; }
         .warn { color: #8a5a00; }
         .error { color: #a00000; }
@@ -315,9 +331,9 @@
         <span class="hint">from</span>
         <input id="fromDate" type="date" title="Only include documents dated on or after this date. Leave empty to download everything." />
         <button id="cancel" class="cancel" type="button">Cancel</button>
-        <button id="details" class="secondary" type="button" title="Show/hide log">Details</button>
+        <button id="details" class="secondary" type="button" title="Show processing log" style="display:none">show details</button>
         <button id="saveReport" class="secondary" type="button" style="display:none" title="Download diagnostic report as a text file">Save diagnostics</button>
-        <span id="status" class="status">ready</span>
+        <span id="status" class="status"></span>
       </div>
       <div id="log" class="log"></div>
     `;
@@ -335,6 +351,7 @@
         startDownload().catch(async (error) => {
           const message = errorMessage(error);
           state.ui.root.host.classList.add("adpzip-showlog");
+          updateDetailsButton();
           log(`Aborted with error: ${message}`, "error");
           setStatus(`Error: ${message}`);
           try {
@@ -356,6 +373,7 @@
 
     detailsButton.addEventListener("click", () => {
       root.host.classList.toggle("adpzip-showlog");
+      updateDetailsButton();
     });
 
     saveReportButton.addEventListener("click", () => {
@@ -364,6 +382,7 @@
     });
 
     state.ui = { host, root, button, dateInput, cancelButton, detailsButton, saveReportButton, status, logBox };
+    updateDetailsButton();
   }
 
   function getTextContent(element) {
@@ -526,7 +545,7 @@
       }
       await sleep(250);
     }
-    throw new Error("No matching ADP document list found. Neither table rows nor DocDownload links were detected.");
+    throw new Error("No matching ADP document list found. Neither table rows nor DocDownload links were detected. Make sure you are in the view that displays 'All documents'!");
   }
 
   function tableSignature() {
@@ -1417,7 +1436,8 @@
     state.lastDiagnosticReport = "";
     state.ui.logBox.textContent = "";
     state.ui.saveReportButton.style.display = "none";
-    state.ui.root.host.classList.add("adpzip-showlog");
+    state.ui.root.host.classList.remove("adpzip-showlog");
+    updateDetailsButton();
     setBusy(true);
     setStatus("running …");
 

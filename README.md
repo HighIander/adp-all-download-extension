@@ -2,12 +2,12 @@
 
 Browser extension for `https://adpworld.adp.com/`.
 
-It adds a small control bar at the top-left of the ADP page, 250 px from the left edge. The bar contains:
+It adds a small control bar at the bottom of the ADP page, centered horizontally. The bar contains:
 
 - **Download all** button
 - Start-date picker (**from**)
 - Cancel button while a download is running
-- Details button for the live log
+- Show/hide details button for the live log; it is hidden until a download starts or diagnostics exist
 - Save diagnostics button if a diagnostic report is available
 
 The extension scans the ADP document table, follows pagination, collects direct `DocDownload` links, downloads the documents with the current ADP browser session, and creates one local ZIP file in the browser.
@@ -37,7 +37,7 @@ Mobile browser extension support is browser- and platform-dependent and is not t
 3. Enable **Developer mode**.
 4. Remove or disable any older version of this extension.
 5. Click **Load unpacked**.
-6. Select the unpacked folder `adp-all-download-extension-v5`.
+6. Select the unpacked folder `adp-all-download-extension-v6`.
 7. Reload the ADP page.
 
 ## Installation in Firefox
@@ -47,7 +47,7 @@ For temporary development installation:
 1. Download and unzip the extension archive.
 2. Open `about:debugging#/runtime/this-firefox`.
 3. Click **Load Temporary Add-on...**.
-4. Select the `manifest.json` file inside `adp-all-download-extension-v5`.
+4. Select the `manifest.json` file inside `adp-all-download-extension-v6`.
 5. Reload the ADP page.
 
 Note: temporary Firefox add-ons are removed when Firefox is restarted. For permanent installation, the extension must be packaged and signed according to Mozilla's normal extension distribution process.
@@ -66,7 +66,7 @@ The ZIP file contains all successfully downloaded documents. If there were skipp
 
 ## Diagnostics
 
-Use **Details** to show the live processing log.
+Use **show details** to show the live processing log. When the log is visible, the same button changes to **hide details**.
 
 If no document can be downloaded, the extension still creates a diagnostic ZIP. The diagnostic report includes:
 
