@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "ADP alles herunterladen",
+  "version": "1.3.0",
+  "description": "Fügt auf adpworld.adp.com einen Button hinzu, um alle Dokumente ab einem Datum seitenübergreifend als ZIP herunterzuladen.",
+  "host_permissions": [
+    "https://adpworld.adp.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://adpworld.adp.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

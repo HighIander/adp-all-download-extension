@@ -1,0 +1,1711 @@
+(() => {
+  "use strict";
+
+  const CFG = {
+    uiTopPx: 12,
+    uiLeftPx: 250,
+    waitAfterClickMs: 250,
+    waitAfterPageMs: 900,
+    tableWaitMs: 20000,
+    captureTimeoutMs: 10000,
+    maxPages: 1000,
+    rowPauseMs: 120
+  };
+
+  const state = {
+    running: false,
+    abortRequested: false,
+    ui: null,
+    usedNames: new Set(),
+    diagnostics: [],
+    lastDiagnosticReport: ""
+  };
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function cleanText(value) {
+    return String(value || "")
+      .replace(/[\u2191\u2193\u2195\u25b2\u25bc]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function normalizeHeader(value) {
+    return cleanText(value)
+      .toLowerCase()
+      .replace(/[.:]/g, "")
+      .replace(/\s+/g, " ");
+  }
+
+  function isVisible(element) {
+    if (!element || !(element instanceof Element)) {
+      return false;
+    }
+    const style = window.getComputedStyle(element);
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
+      return false;
+    }
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function isDisabled(element) {
+    if (!element) {
+      return true;
+    }
+    const disabledAttr = element.getAttribute("disabled");
+    const ariaDisabled = element.getAttribute("aria-disabled");
+    const className = String(element.className || "").toLowerCase();
+    const style = window.getComputedStyle(element);
+    return Boolean(
+      element.disabled ||
+      disabledAttr !== null ||
+      ariaDisabled === "true" ||
+      className.includes("disabled") ||
+      style.pointerEvents === "none"
+    );
+  }
+
+  function parseGermanDate(text) {
+    const match = String(text || "").match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+    if (!match) {
+      return null;
+    }
+    const day = Number(match[1]);
+    const month = Number(match[2]);
+    const year = Number(match[3]);
+    if (!Number.isInteger(day) || !Number.isInteger(month) || !Number.isInteger(year)) {
+      return null;
+    }
+    if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) {
+      return null;
+    }
+    return {
+      day,
+      month,
+      year,
+      key: year * 10000 + month * 100 + day,
+      iso: `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+    };
+  }
+
+  function parseIsoDate(value) {
+    const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) {
+      return null;
+    }
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    return {
+      day,
+      month,
+      year,
+      key: year * 10000 + month * 100 + day,
+      iso: `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+    };
+  }
+
+  function safeFilePart(value, fallback = "unbenannt") {
+    const cleaned = cleanText(value)
+      .replace(/[\\/:*?"<>|]+/g, "_")
+      .replace(/[\u0000-\u001f\u007f]+/g, "_")
+      .replace(/\s+/g, "_")
+      .replace(/_+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    return cleaned || fallback;
+  }
+
+  function stripExtension(fileName) {
+    return String(fileName || "").replace(/\.[A-Za-z0-9]{1,8}$/u, "");
+  }
+
+  function getExtensionFromContentType(contentType) {
+    const type = String(contentType || "").toLowerCase();
+    if (type.includes("pdf")) return "pdf";
+    if (type.includes("zip")) return "zip";
+    if (type.includes("json")) return "json";
+    if (type.includes("xml")) return "xml";
+    if (type.includes("msword")) return "doc";
+    if (type.includes("wordprocessingml")) return "docx";
+    if (type.includes("spreadsheetml")) return "xlsx";
+    if (type.includes("excel")) return "xls";
+    if (type.includes("text/plain")) return "txt";
+    return "pdf";
+  }
+
+  function getExtensionFromUrl(url) {
+    try {
+      const path = new URL(url, location.href).pathname;
+      const match = path.match(/\.([A-Za-z0-9]{1,8})$/);
+      if (match) {
+        return match[1].toLowerCase();
+      }
+    } catch (_error) {
+      // Fall through to default.
+    }
+    return "pdf";
+  }
+
+  function parseContentDispositionFilename(header) {
+    const value = String(header || "");
+    const encoded = value.match(/filename\*\s*=\s*(?:UTF-8''|)([^;]+)/i);
+    if (encoded) {
+      try {
+        return decodeURIComponent(encoded[1].trim().replace(/^"|"$/g, ""));
+      } catch (_error) {
+        return encoded[1].trim().replace(/^"|"$/g, "");
+      }
+    }
+    const plain = value.match(/filename\s*=\s*("[^"]+"|[^;]+)/i);
+    if (plain) {
+      return plain[1].trim().replace(/^"|"$/g, "");
+    }
+    return "";
+  }
+
+  function makeUniqueName(name) {
+    const cleaned = safeFilePart(stripExtension(name), "adp_dokument");
+    const extensionMatch = String(name || "").match(/\.([A-Za-z0-9]{1,8})$/u);
+    const extension = extensionMatch ? extensionMatch[1].toLowerCase() : "pdf";
+    let candidate = `${cleaned}.${extension}`;
+    let counter = 2;
+    while (state.usedNames.has(candidate.toLowerCase())) {
+      candidate = `${cleaned}_${counter}.${extension}`;
+      counter += 1;
+    }
+    state.usedNames.add(candidate.toLowerCase());
+    return candidate;
+  }
+
+  function buildFallbackFileName(rowInfo, ext) {
+    const parts = [
+      rowInfo.date ? rowInfo.date.iso : "ohne_datum",
+      rowInfo.subject || "Dokument",
+      rowInfo.docType || "Typ",
+      rowInfo.company || "Firma",
+      rowInfo.personNo || "PersNr"
+    ].map((part) => safeFilePart(part, "x"));
+    return `${parts.join("_")}.${ext || "pdf"}`;
+  }
+
+  function log(message, level = "info") {
+    const text = `[${new Date().toLocaleTimeString()}] ${message}`;
+    state.diagnostics.push({
+      time: new Date().toISOString(),
+      level,
+      message: String(message || "")
+    });
+
+    if (!state.ui || !state.ui.logBox) {
+      return;
+    }
+    const line = document.createElement("div");
+    line.textContent = text;
+    line.className = `line ${level}`;
+    state.ui.logBox.appendChild(line);
+    state.ui.logBox.scrollTop = state.ui.logBox.scrollHeight;
+  }
+
+  function setStatus(message) {
+    if (state.ui && state.ui.status) {
+      const text = String(message || "");
+      state.ui.status.textContent = text.length > 120 ? `${text.slice(0, 117)}…` : text;
+      state.ui.status.title = text;
+    }
+  }
+
+  function setBusy(busy) {
+    if (!state.ui) {
+      return;
+    }
+    state.ui.button.disabled = busy;
+    state.ui.dateInput.disabled = busy;
+    state.ui.cancelButton.style.display = busy ? "inline-block" : "none";
+    state.ui.root.host.classList.toggle("adpzip-busy", busy);
+  }
+
+  function installUi() {
+    if (document.getElementById("adp-zip-ui-host")) {
+      return;
+    }
+
+    const host = document.createElement("div");
+    host.id = "adp-zip-ui-host";
+    host.style.position = "fixed";
+    host.style.top = `${CFG.uiTopPx}px`;
+    host.style.left = `${CFG.uiLeftPx}px`;
+    host.style.zIndex = "2147483647";
+    host.style.fontFamily = "Arial, Helvetica, sans-serif";
+    const uiParent = document.body || document.documentElement;
+    if (!uiParent) {
+      return;
+    }
+    uiParent.appendChild(host);
+
+    const root = host.attachShadow({ mode: "open" });
+    root.innerHTML = `
+      <style>
+        :host { all: initial; }
+        .panel {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          padding: 8px 10px;
+          border: 1px solid rgba(0,0,0,0.25);
+          border-radius: 8px;
+          background: rgba(255,255,255,0.97);
+          box-shadow: 0 4px 16px rgba(0,0,0,0.20);
+          color: #111;
+          font: 13px/1.35 Arial, Helvetica, sans-serif;
+        }
+        button {
+          border: 1px solid #635b54;
+          border-radius: 6px;
+          background: #6b625b;
+          color: white;
+          padding: 7px 10px;
+          cursor: pointer;
+          font-weight: 700;
+          white-space: nowrap;
+        }
+        button:hover:not(:disabled) { filter: brightness(1.08); }
+        button:disabled { opacity: 0.55; cursor: default; }
+        input[type="date"] {
+          border: 1px solid rgba(0,0,0,0.25);
+          border-radius: 6px;
+          padding: 6px 7px;
+          font: 13px Arial, Helvetica, sans-serif;
+        }
+        .hint { white-space: nowrap; color: #333; }
+        .cancel { display: none; background: #8b1d1d; border-color: #8b1d1d; }
+        .secondary {
+          background: #f7f7f7;
+          border-color: rgba(0,0,0,0.25);
+          color: #222;
+          font-weight: 600;
+        }
+        .status { min-width: 190px; max-width: 520px; overflow: hidden; text-overflow: ellipsis; color: #222; white-space: nowrap; }
+        .log {
+          display: none;
+          position: absolute;
+          top: calc(100% + 6px);
+          left: 0;
+          width: 560px;
+          max-height: 240px;
+          overflow: auto;
+          padding: 8px;
+          border: 1px solid rgba(0,0,0,0.25);
+          border-radius: 8px;
+          background: rgba(255,255,255,0.98);
+          box-shadow: 0 4px 16px rgba(0,0,0,0.20);
+          font: 12px/1.35 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+          color: #111;
+        }
+        :host(.adpzip-busy) .log, :host(.adpzip-showlog) .log { display: block; }
+        .line { margin: 0 0 3px 0; }
+        .warn { color: #8a5a00; }
+        .error { color: #a00000; }
+        .ok { color: #0b6b21; }
+      </style>
+      <div class="panel">
+        <button id="download" type="button">alles herunterladen</button>
+        <span class="hint">ab</span>
+        <input id="fromDate" type="date" title="Nur Dokumente mit Datum ab diesem Tag werden übernommen. Leer lassen = alles." />
+        <button id="cancel" class="cancel" type="button">Abbrechen</button>
+        <button id="details" class="secondary" type="button" title="Protokoll ein-/ausblenden">Details</button>
+        <button id="saveReport" class="secondary" type="button" style="display:none" title="Diagnosebericht als Textdatei herunterladen">Diagnose speichern</button>
+        <span id="status" class="status">bereit</span>
+      </div>
+      <div id="log" class="log"></div>
+    `;
+
+    const button = root.getElementById("download");
+    const dateInput = root.getElementById("fromDate");
+    const cancelButton = root.getElementById("cancel");
+    const detailsButton = root.getElementById("details");
+    const saveReportButton = root.getElementById("saveReport");
+    const status = root.getElementById("status");
+    const logBox = root.getElementById("log");
+
+    button.addEventListener("click", () => {
+      if (!state.running) {
+        startDownload().catch(async (error) => {
+          const message = errorMessage(error);
+          state.ui.root.host.classList.add("adpzip-showlog");
+          log(`Abbruch durch Fehler: ${message}`, "error");
+          setStatus(`Fehler: ${message}`);
+          try {
+            await downloadDiagnosticZip("Abbruch durch Fehler", { error });
+          } catch (reportError) {
+            log(`Auch die Diagnose-ZIP konnte nicht erzeugt werden: ${errorMessage(reportError)}`, "error");
+          }
+          setBusy(false);
+          state.running = false;
+        });
+      }
+    });
+
+    cancelButton.addEventListener("click", () => {
+      state.abortRequested = true;
+      log("Abbruch angefordert. Der aktuelle Download wird noch beendet.", "warn");
+      setStatus("Abbruch läuft …");
+    });
+
+    detailsButton.addEventListener("click", () => {
+      root.host.classList.toggle("adpzip-showlog");
+    });
+
+    saveReportButton.addEventListener("click", () => {
+      const report = state.lastDiagnosticReport || buildDiagnosticReport("manuell gespeichert", {});
+      downloadBlob(new Blob([report], { type: "text/plain;charset=utf-8" }), makeTextReportFileName());
+    });
+
+    state.ui = { host, root, button, dateInput, cancelButton, detailsButton, saveReportButton, status, logBox };
+  }
+
+  function getTextContent(element) {
+    return cleanText(element ? element.textContent : "");
+  }
+
+  function findBestTable() {
+    const candidates = Array.from(document.querySelectorAll("table, [role='table'], [role='grid'], .mat-table, mat-table, .p-datatable-table, .MuiTable-root"));
+    let best = null;
+    let bestScore = -Infinity;
+
+    for (const candidate of candidates) {
+      if (!isVisible(candidate)) {
+        continue;
+      }
+      const text = normalizeHeader(candidate.textContent || "");
+      let score = 0;
+      if (text.includes("firma")) score += 4;
+      if (text.includes("pers")) score += 4;
+      if (text.includes("dok")) score += 4;
+      if (text.includes("betreff")) score += 4;
+      if (text.includes("datum")) score += 5;
+      if (text.includes("archivierung")) score += 2;
+      if (text.includes("seiten")) score += 2;
+      score += Math.min(20, getCandidateRows(candidate).length);
+      const rect = candidate.getBoundingClientRect();
+      score += Math.min(10, rect.height / 100);
+      if (score > bestScore) {
+        best = candidate;
+        bestScore = score;
+      }
+    }
+
+    return bestScore >= 12 ? best : null;
+  }
+
+  function getCandidateRows(table) {
+    const selectors = [
+      "tbody tr",
+      "tr[role='row']",
+      "mat-row",
+      ".mat-row",
+      ".mat-mdc-row",
+      "[role='row']"
+    ];
+    const rows = [];
+    const seen = new Set();
+    for (const selector of selectors) {
+      for (const row of table.querySelectorAll(selector)) {
+        if (!seen.has(row)) {
+          seen.add(row);
+          rows.push(row);
+        }
+      }
+    }
+    return rows.filter((row) => {
+      if (!isVisible(row)) return false;
+      if (row.querySelector("th, [role='columnheader']")) return false;
+      const text = normalizeHeader(row.textContent || "");
+      if (!text || text.includes("zeilen pro seite")) return false;
+      return /\d{1,2}\.\d{1,2}\.\d{4}/.test(text);
+    });
+  }
+
+  function getCells(row) {
+    const cells = Array.from(row.querySelectorAll("td, [role='cell'], mat-cell, .mat-cell, .mat-mdc-cell"))
+      .filter((cell) => isVisible(cell));
+    if (cells.length > 0) {
+      return cells;
+    }
+    return Array.from(row.children).filter((child) => isVisible(child));
+  }
+
+  function getHeaderCells(table) {
+    const selectors = [
+      "thead th",
+      "th[role='columnheader']",
+      "[role='columnheader']",
+      "mat-header-cell",
+      ".mat-header-cell",
+      ".mat-mdc-header-cell"
+    ];
+    const headers = [];
+    const seen = new Set();
+    for (const selector of selectors) {
+      for (const header of table.querySelectorAll(selector)) {
+        if (!seen.has(header) && isVisible(header)) {
+          seen.add(header);
+          headers.push(header);
+        }
+      }
+    }
+    return headers;
+  }
+
+  function getHeaderMap(table) {
+    const headers = getHeaderCells(table);
+    const map = new Map();
+    headers.forEach((header, index) => {
+      const normalized = normalizeHeader(header.textContent || "");
+      if (normalized.includes("firma")) map.set("company", index);
+      if (normalized.includes("pers")) map.set("personNo", index);
+      if (normalized.includes("dok")) map.set("docType", index);
+      if (normalized.includes("betreff")) map.set("subject", index);
+      if (normalized === "datum" || normalized.includes("datum")) map.set("date", index);
+      if (normalized.includes("archivierung")) map.set("archiveDate", index);
+      if (normalized.includes("seiten")) map.set("pages", index);
+    });
+
+    // Fallback for the table layout shown in the screenshot: first column is an expand arrow.
+    if (!map.has("company")) map.set("company", 1);
+    if (!map.has("personNo")) map.set("personNo", 2);
+    if (!map.has("docType")) map.set("docType", 3);
+    if (!map.has("subject")) map.set("subject", 4);
+    if (!map.has("date")) map.set("date", 5);
+    if (!map.has("archiveDate")) map.set("archiveDate", 6);
+    if (!map.has("pages")) map.set("pages", 7);
+    return map;
+  }
+
+  function getCellText(cells, map, key) {
+    const index = map.get(key);
+    if (typeof index === "number" && cells[index]) {
+      return getTextContent(cells[index]);
+    }
+    return "";
+  }
+
+  function extractRows(table) {
+    const map = getHeaderMap(table);
+    const rows = getCandidateRows(table);
+    return rows.map((row, index) => {
+      const cells = getCells(row);
+      const dateText = getCellText(cells, map, "date") || getTextContent(row);
+      const parsedDate = parseGermanDate(dateText);
+      return {
+        element: row,
+        index,
+        cells,
+        company: getCellText(cells, map, "company"),
+        personNo: getCellText(cells, map, "personNo"),
+        docType: getCellText(cells, map, "docType"),
+        subject: getCellText(cells, map, "subject"),
+        date: parsedDate,
+        pages: getCellText(cells, map, "pages")
+      };
+    });
+  }
+
+  async function waitForTable() {
+    const deadline = Date.now() + CFG.tableWaitMs;
+    while (Date.now() < deadline) {
+      const table = findBestTable();
+      if (table) {
+        const rows = extractRows(table);
+        const urls = collectOrderedDownloadUrlsFromElement(table);
+        if (rows.length > 0 || urls.length > 0) {
+          return table;
+        }
+      }
+      await sleep(250);
+    }
+    throw new Error("Keine passende ADP-Dokumentliste gefunden. Es wurden weder Tabellenzeilen noch DocDownload-Links erkannt.");
+  }
+
+  function tableSignature() {
+    const table = findBestTable();
+    const rows = table ? extractRows(table) : [];
+    const urls = table ? collectOrderedDownloadUrlsFromElement(table) : [];
+    const rowText = rows.length
+      ? rows.slice(0, 3).map((row) => getTextContent(row.element)).join(" | ")
+      : urls.slice(0, 5).map((url) => {
+        try {
+          const parsed = new URL(url, location.href);
+          return `${parsed.pathname}?docid=${parsed.searchParams.get("docid") || ""}`;
+        } catch (_error) {
+          return String(url).slice(0, 160);
+        }
+      }).join(" | ");
+    const range = getPaginatorRange(findPaginator());
+    const rangeText = range ? `${range.start}-${range.end}/${range.total}` : "";
+    return `${rows.length}/${urls.length}::${rowText}::${rangeText}`;
+  }
+
+  async function waitForTableChange(previousSignature) {
+    const deadline = Date.now() + CFG.tableWaitMs;
+    while (Date.now() < deadline) {
+      await sleep(250);
+      const signature = tableSignature();
+      if (signature && signature !== previousSignature) {
+        await sleep(CFG.waitAfterPageMs);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function findSmallestRangeElement(root = document) {
+    const rangePattern = /(\d+)\s*[-–]\s*(\d+)\s*(?:von|of)\s*(\d+)/i;
+    const candidates = Array.from(root.querySelectorAll("*"))
+      .filter((element) => {
+        if (!isVisible(element)) return false;
+        const text = cleanText(element.textContent || "");
+        if (!rangePattern.test(text)) return false;
+        // Very large wrapper nodes usually also contain the whole application text.
+        // They are useful as a fallback but should not win over the real paginator label.
+        return text.length < 2500;
+      })
+      .map((element) => {
+        const rect = element.getBoundingClientRect();
+        const text = cleanText(element.textContent || "");
+        return { element, text, area: Math.max(1, rect.width * rect.height), textLength: text.length };
+      })
+      .sort((a, b) => (a.textLength - b.textLength) || (a.area - b.area));
+
+    return candidates.length ? candidates[0].element : null;
+  }
+
+  function findPaginator() {
+    const rangeElement = findSmallestRangeElement(document);
+    if (rangeElement) {
+      let current = rangeElement;
+      while (current && current !== document.body && current !== document.documentElement) {
+        const buttons = Array.from(current.querySelectorAll("button, [role='button'], a[href]"))
+          .filter((button) => isVisible(button));
+        if (buttons.length >= 2) {
+          return current;
+        }
+        current = current.parentElement;
+      }
+      return rangeElement.parentElement || rangeElement;
+    }
+
+    const selector = [
+      "mat-paginator",
+      ".mat-paginator",
+      ".mat-mdc-paginator",
+      "[class*='paginator' i]",
+      "[class*='pagination' i]",
+      "[aria-label*='pagination' i]",
+      "[aria-label*='pagin' i]",
+      "[aria-label*='seite' i]",
+      "nav",
+      "footer"
+    ].join(",");
+
+    const candidates = Array.from(document.querySelectorAll(selector));
+    let best = null;
+    let bestScore = -Infinity;
+    for (const candidate of candidates) {
+      if (!isVisible(candidate)) continue;
+      const rawText = candidate.textContent || "";
+      const text = normalizeHeader(rawText);
+      const buttons = Array.from(candidate.querySelectorAll("button, [role='button'], a[href]")).filter(isVisible);
+      let score = 0;
+      if (text.includes("zeilen pro seite")) score += 10;
+      if (/\d+\s*[-–]\s*\d+\s*(von|of)\s*\d+/i.test(rawText)) score += 20;
+      if (text.includes("rows per page")) score += 8;
+      score += Math.min(8, buttons.length);
+      const rect = candidate.getBoundingClientRect();
+      if (rect.top > window.innerHeight * 0.45) score += 2;
+      if (cleanText(rawText).length > 1500) score -= 25;
+      score -= Math.min(20, rect.height / 200);
+      if (score > bestScore) {
+        best = candidate;
+        bestScore = score;
+      }
+    }
+    return bestScore >= 10 ? best : null;
+  }
+
+  function getPaginatorRange(paginator) {
+    const rangePattern = /(\d+)\s*[-–]\s*(\d+)\s*(?:von|of)\s*(\d+)/i;
+    const text = paginator ? cleanText(paginator.textContent) : "";
+    let match = text.match(rangePattern);
+    if (!match) {
+      const rangeElement = findSmallestRangeElement(document);
+      match = rangeElement ? cleanText(rangeElement.textContent).match(rangePattern) : null;
+    }
+    if (!match) {
+      return null;
+    }
+    return {
+      start: Number(match[1]),
+      end: Number(match[2]),
+      total: Number(match[3])
+    };
+  }
+
+  function getButtonSemanticText(button) {
+    const values = [
+      button.getAttribute("aria-label"),
+      button.getAttribute("title"),
+      button.getAttribute("data-testid"),
+      button.getAttribute("class"),
+      button.id,
+      button.textContent
+    ];
+    for (const svg of button.querySelectorAll("svg, mat-icon, i")) {
+      values.push(svg.getAttribute("aria-label"), svg.getAttribute("title"), svg.getAttribute("class"), svg.textContent);
+    }
+    return normalizeHeader(values.filter(Boolean).join(" "));
+  }
+
+  function visiblePaginatorButtons(paginator) {
+    const roots = [];
+    if (paginator) roots.push(paginator);
+    const rangeElement = findSmallestRangeElement(document);
+    if (rangeElement) {
+      let current = rangeElement;
+      while (current && current !== document.body && current !== document.documentElement && roots.length < 4) {
+        roots.push(current);
+        current = current.parentElement;
+      }
+    }
+
+    const seen = new Set();
+    const buttons = [];
+    for (const root of roots) {
+      for (const button of Array.from(root.querySelectorAll("button, [role='button'], a[href]"))) {
+        if (!seen.has(button) && isVisible(button) && !isDisabled(button)) {
+          seen.add(button);
+          buttons.push(button);
+        }
+      }
+    }
+    return buttons.sort((a, b) => {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      return (ra.top - rb.top) || (ra.left - rb.left);
+    });
+  }
+
+  function findPaginatorButton(kind) {
+    const paginator = findPaginator();
+    if (!paginator) {
+      return null;
+    }
+
+    const range = getPaginatorRange(paginator);
+    if (kind === "next" && range && range.end >= range.total) {
+      return null;
+    }
+    if (kind === "first" && range && range.start <= 1) {
+      return null;
+    }
+
+    const buttons = visiblePaginatorButtons(paginator);
+    if (buttons.length === 0) {
+      return null;
+    }
+
+    const matchesFirst = (text) => /first|erste|anfang|first_page|skip_previous|\|\s*</i.test(text);
+    const matchesLast = (text) => /last|letzte|ende|last_page|skip_next|>\s*\|/i.test(text);
+    const matchesNext = (text) => /next|nächste|naechste|weiter|chevron_right|keyboard_arrow_right|navigate_next|arrow_forward|>/i.test(text) && !matchesLast(text);
+
+    if (kind === "first") {
+      const direct = buttons.find((button) => matchesFirst(getButtonSemanticText(button)));
+      if (direct) return direct;
+    }
+
+    if (kind === "next") {
+      const direct = buttons.find((button) => matchesNext(getButtonSemanticText(button)));
+      if (direct) return direct;
+    }
+
+    const rangeElement = findSmallestRangeElement(document);
+    const rangeRect = rangeElement ? rangeElement.getBoundingClientRect() : null;
+    if (rangeRect) {
+      const sameLine = buttons.filter((button) => {
+        const rect = button.getBoundingClientRect();
+        const centerY = rect.top + rect.height / 2;
+        const rangeCenterY = rangeRect.top + rangeRect.height / 2;
+        return Math.abs(centerY - rangeCenterY) < 80;
+      });
+      if (kind === "next") {
+        const afterRange = sameLine
+          .filter((button) => button.getBoundingClientRect().left >= rangeRect.right - 6)
+          .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+        return afterRange[0] || null;
+      }
+      if (kind === "first") {
+        const beforeRange = sameLine
+          .filter((button) => button.getBoundingClientRect().right <= rangeRect.left + 6)
+          .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+        return beforeRange[0] || null;
+      }
+    }
+
+    return null;
+  }
+
+  async function maybeGoToFirstPage() {
+    const paginator = findPaginator();
+    if (!paginator) {
+      log("Keine Seitennavigation erkannt; es wird nur die aktuelle Tabelle verarbeitet.", "warn");
+      return;
+    }
+    const range = getPaginatorRange(paginator);
+    if (!range || range.start <= 1) {
+      return;
+    }
+    const firstButton = findPaginatorButton("first");
+    if (!firstButton) {
+      log("Startseite konnte nicht sicher erkannt werden; Verarbeitung beginnt auf der aktuellen Seite.", "warn");
+      return;
+    }
+    const before = tableSignature();
+    firstButton.click();
+    await waitForTableChange(before);
+    await sleep(CFG.waitAfterPageMs);
+  }
+
+  function directUrlFromElement(element) {
+    const urlAttributes = ["href", "data-href", "data-url", "data-download-url", "data-link", "formaction", "ng-reflect-href"];
+    for (const attr of urlAttributes) {
+      const value = element.getAttribute && element.getAttribute(attr);
+      if (value && !/^\s*(#|javascript:)/i.test(value)) {
+        try {
+          return new URL(value, location.href).href;
+        } catch (_error) {
+          return value;
+        }
+      }
+    }
+    return "";
+  }
+
+  function clickableDescriptor(element) {
+    const values = [
+      element.tagName,
+      element.id,
+      element.className,
+      element.getAttribute("aria-label"),
+      element.getAttribute("title"),
+      element.getAttribute("alt"),
+      element.getAttribute("download"),
+      element.getAttribute("href"),
+      element.textContent
+    ];
+    for (const child of element.querySelectorAll("svg, mat-icon, i, path, use")) {
+      values.push(child.id, child.className, child.getAttribute("aria-label"), child.getAttribute("title"), child.getAttribute("href"), child.getAttribute("xlink:href"), child.textContent);
+    }
+    return normalizeHeader(values.filter(Boolean).join(" "));
+  }
+
+  function scoreDownloadElement(element, rowInfo) {
+    const text = clickableDescriptor(element);
+    const rect = element.getBoundingClientRect();
+    const rowRect = rowInfo.element.getBoundingClientRect();
+    let score = 0;
+    if (/download|herunterladen|file_download|get_app|save_alt|cloud_download|download_for_offline|attachment|pdf|dokument|abrechnung|bescheinigung/.test(text)) score += 20;
+    if (directUrlFromElement(element) && /download|document|pdf|attachment|archive|statement|dokument/i.test(directUrlFromElement(element))) score += 8;
+    if (element.matches("a[href]")) score += 4;
+    if (element.matches("button, [role='button']")) score += 3;
+    if (rect.left > rowRect.left + rowRect.width * 0.78) score += 10;
+    if (rect.left < rowRect.left + rowRect.width * 0.15) score -= 20;
+    if (/expand|chevron_left|chevron_down|keyboard_arrow_down|details|mehr|more|arrow_right/.test(text) && !/download|herunterladen/.test(text)) score -= 15;
+    return score;
+  }
+
+  function findDownloadCandidate(rowInfo) {
+    const clickablesRaw = Array.from(rowInfo.element.querySelectorAll("a[href], button, [role='button'], [onclick], [class*='download' i], mat-icon, svg, i"));
+    const clickables = [];
+    const seen = new Set();
+    for (const raw of clickablesRaw) {
+      const resolved = raw.closest("a[href], button, [role='button'], [onclick]") || raw;
+      if (!seen.has(resolved) && isVisible(resolved) && !isDisabled(resolved)) {
+        seen.add(resolved);
+        clickables.push(resolved);
+      }
+    }
+
+    const scored = clickables
+      .map((element) => ({ element, score: scoreDownloadElement(element, rowInfo), url: directUrlFromElement(element) }))
+      .sort((a, b) => b.score - a.score);
+
+    const best = scored.find((item) => item.score >= 5);
+    if (best) {
+      return best.url ? { type: "url", url: best.url, element: best.element } : { type: "click", element: best.element };
+    }
+
+    // Last-resort fallback: in the ADP table the download icon is in the far-right cell.
+    const lastCells = rowInfo.cells.slice(-2);
+    const fallback = [];
+    for (const cell of lastCells) {
+      for (const raw of cell.querySelectorAll("a[href], button, [role='button'], [onclick], mat-icon, svg, i")) {
+        const resolved = raw.closest("a[href], button, [role='button'], [onclick]") || raw;
+        if (!seen.has(resolved) && isVisible(resolved) && !isDisabled(resolved)) {
+          fallback.push(resolved);
+        }
+      }
+    }
+    if (fallback.length > 0) {
+      const element = fallback[fallback.length - 1];
+      const url = directUrlFromElement(element);
+      return url ? { type: "url", url, element } : { type: "click", element };
+    }
+
+    return null;
+  }
+
+  function extractUrlFromMaybeEncodedText(value) {
+    const text = String(value || "");
+    const urls = [];
+
+    // Direct ADP download links are usually visible as href attributes, but may also
+    // occur inside framework-generated attributes or inline event handlers.
+    const absolutePattern = /https?:\/\/[^\s"'<>]+(?:DocDownload|docdownload)[^\s"'<>]*/g;
+    const relativePattern = /(?:\/[^\s"'<>]*)?(?:DocDownload|docdownload)\?[^\s"'<>]+/g;
+
+    for (const pattern of [absolutePattern, relativePattern]) {
+      let match;
+      while ((match = pattern.exec(text)) !== null) {
+        const raw = match[0]
+          .replace(/&amp;/g, "&")
+          .replace(/\\u0026/g, "&")
+          .replace(/%25/g, "%");
+        try {
+          urls.push(new URL(raw, location.href).href);
+        } catch (_error) {
+          // Ignore malformed candidate URLs.
+        }
+      }
+    }
+
+    return urls;
+  }
+
+  function looksLikeAdpDownloadUrl(url) {
+    const text = String(url || "").toLowerCase();
+    return (
+      text.includes("docdownload") ||
+      (text.includes("download") && (text.includes("docid") || text.includes("token"))) ||
+      /\bdocid=/.test(text)
+    );
+  }
+
+  function scoreDownloadUrl(url) {
+    const text = String(url || "").toLowerCase();
+    let score = 0;
+    if (text.includes("docdownload")) score += 100;
+    if (text.includes("/adpwadpaweb/")) score += 20;
+    if (text.includes("token=")) score += 20;
+    if (text.includes("docid=")) score += 20;
+    if (text.includes("download")) score += 10;
+    if (text.includes(".pdf")) score += 5;
+    return score;
+  }
+
+  function collectDownloadUrls(rootElement) {
+    const urls = [];
+    const seen = new Set();
+
+    function addUrl(rawValue) {
+      for (const url of extractUrlFromMaybeEncodedText(rawValue)) {
+        if (!seen.has(url) && looksLikeAdpDownloadUrl(url)) {
+          seen.add(url);
+          urls.push(url);
+        }
+      }
+      if (typeof rawValue === "string" && rawValue && !/^\s*(#|javascript:)/i.test(rawValue)) {
+        try {
+          const direct = new URL(rawValue.replace(/&amp;/g, "&"), location.href).href;
+          if (!seen.has(direct) && looksLikeAdpDownloadUrl(direct)) {
+            seen.add(direct);
+            urls.push(direct);
+          }
+        } catch (_error) {
+          // The value is not a standalone URL.
+        }
+      }
+    }
+
+    if (!rootElement) {
+      return urls;
+    }
+
+    const elements = [rootElement, ...Array.from(rootElement.querySelectorAll("*"))];
+    for (const element of elements) {
+      for (const attribute of Array.from(element.attributes || [])) {
+        addUrl(attribute.value);
+      }
+    }
+
+    // As a fallback, scan the row markup. This catches framework attributes that
+    // may not be selected by explicit attribute names.
+    addUrl(rootElement.outerHTML || "");
+
+    return urls.sort((a, b) => scoreDownloadUrl(b) - scoreDownloadUrl(a));
+  }
+
+
+
+  function collectOwnDownloadUrls(element) {
+    const urls = [];
+    const seen = new Set();
+    function add(rawValue) {
+      for (const url of extractUrlFromMaybeEncodedText(rawValue)) {
+        if (!seen.has(url) && looksLikeAdpDownloadUrl(url)) {
+          seen.add(url);
+          urls.push(url);
+        }
+      }
+      if (typeof rawValue === "string" && rawValue && !/^\s*(#|javascript:)/i.test(rawValue)) {
+        try {
+          const direct = new URL(rawValue.replace(/&amp;/g, "&"), location.href).href;
+          if (!seen.has(direct) && looksLikeAdpDownloadUrl(direct)) {
+            seen.add(direct);
+            urls.push(direct);
+          }
+        } catch (_error) {
+          // Not a standalone URL.
+        }
+      }
+    }
+    if (!element) {
+      return urls;
+    }
+    for (const attribute of Array.from(element.attributes || [])) {
+      add(attribute.value);
+    }
+    add(directUrlFromElement(element));
+    return urls.sort((a, b) => scoreDownloadUrl(b) - scoreDownloadUrl(a));
+  }
+
+  function redactSensitiveUrl(value) {
+    try {
+      const url = new URL(String(value || ""), location.href);
+      for (const key of Array.from(url.searchParams.keys())) {
+        if (/token|session|sid|auth|docid/i.test(key)) {
+          const original = url.searchParams.get(key) || "";
+          url.searchParams.set(key, original ? `<redacted:${original.length}>` : "<redacted>");
+        }
+      }
+      return url.href;
+    } catch (_error) {
+      return String(value || "").replace(/(Token=)[^&\s]+/ig, "$1<redacted>").replace(/(docid=)[^&\s]+/ig, "$1<redacted>");
+    }
+  }
+
+  function errorMessage(error) {
+    if (!error) {
+      return "unbekannter Fehler";
+    }
+    if (error instanceof Error) {
+      return error.message || String(error);
+    }
+    return String(error);
+  }
+
+  function describeElement(element) {
+    if (!element) {
+      return "<kein Element>";
+    }
+    const parts = [];
+    parts.push(element.tagName ? element.tagName.toLowerCase() : "element");
+    if (element.id) parts.push(`#${element.id}`);
+    const cls = String(element.className || "").replace(/\s+/g, ".").slice(0, 120);
+    if (cls) parts.push(`.${cls}`);
+    const label = cleanText(element.getAttribute && (element.getAttribute("aria-label") || element.getAttribute("title") || element.getAttribute("alt") || ""));
+    if (label) parts.push(`label="${label.slice(0, 120)}"`);
+    const text = cleanText(element.textContent || "");
+    if (text) parts.push(`text="${text.slice(0, 120)}"`);
+    const href = directUrlFromElement(element);
+    if (href) parts.push(`url="${redactSensitiveUrl(href)}"`);
+    return parts.join(" ");
+  }
+
+  function getDownloadCandidatesForDiagnostics(rowInfo) {
+    const clickablesRaw = Array.from(rowInfo.element.querySelectorAll("a[href], button, [role='button'], [onclick], [class*='download' i], mat-icon, svg, i"));
+    const clickables = [];
+    const seen = new Set();
+    for (const raw of clickablesRaw) {
+      const resolved = raw.closest("a[href], button, [role='button'], [onclick]") || raw;
+      if (!seen.has(resolved) && isVisible(resolved)) {
+        seen.add(resolved);
+        clickables.push(resolved);
+      }
+    }
+    return clickables
+      .map((element) => ({
+        score: scoreDownloadElement(element, rowInfo),
+        disabled: isDisabled(element),
+        url: directUrlFromElement(element),
+        description: describeElement(element)
+      }))
+      .sort((a, b) => b.score - a.score);
+  }
+
+  function describeDownloadProblem(rowInfo) {
+    const rowUrls = collectDownloadUrls(rowInfo.element).map(redactSensitiveUrl);
+    const candidates = getDownloadCandidatesForDiagnostics(rowInfo).slice(0, 6);
+    const candidateText = candidates.length
+      ? candidates.map((candidate) => `score=${candidate.score}, disabled=${candidate.disabled}, ${candidate.description}`).join(" || ")
+      : "keine klickbaren Elemente in der Zeile erkannt";
+    const urlsText = rowUrls.length ? rowUrls.join(" | ") : "keine DocDownload-URL in der Zeile erkannt";
+    return `${urlsText}; Klick-Kandidaten: ${candidateText}`;
+  }
+
+  function collectOrderedDownloadUrlItemsFromElement(rootElement) {
+    if (!rootElement) {
+      return [];
+    }
+    const items = [];
+    const seen = new Set();
+    const elements = [rootElement, ...Array.from(rootElement.querySelectorAll("*"))];
+    for (const element of elements) {
+      const urls = collectOwnDownloadUrls(element);
+      if (urls.length === 0) {
+        continue;
+      }
+      const rect = element.getBoundingClientRect();
+      for (const url of urls) {
+        if (!seen.has(url)) {
+          seen.add(url);
+          items.push({
+            url,
+            element,
+            top: rect.top || 0,
+            left: rect.left || 0,
+            score: scoreDownloadUrl(url)
+          });
+        }
+      }
+    }
+    return items.sort((a, b) => (a.top - b.top) || (a.left - b.left) || (b.score - a.score));
+  }
+
+  function collectOrderedDownloadUrlsFromElement(rootElement) {
+    return collectOrderedDownloadUrlItemsFromElement(rootElement).map((item) => item.url);
+  }
+
+  function findDocumentContainerForUrlElement(element, rootElement) {
+    if (!element) {
+      return rootElement || null;
+    }
+
+    const explicitRow = element.closest("tr, [role='row'], mat-row, .mat-row, .mat-mdc-row, li, [class*='row' i]");
+    if (explicitRow && isVisible(explicitRow)) {
+      const text = cleanText(explicitRow.textContent || "");
+      if (parseGermanDate(text) || collectDownloadUrls(explicitRow).length <= 2) {
+        return explicitRow;
+      }
+    }
+
+    let current = element;
+    let best = element;
+    while (current && current !== document.body && current !== document.documentElement) {
+      if (rootElement && current === rootElement.parentElement) {
+        break;
+      }
+      const text = cleanText(current.textContent || "");
+      const rect = current.getBoundingClientRect();
+      const urlCount = collectDownloadUrls(current).length;
+      if (urlCount === 1 && rect.width > 80 && rect.height > 15) {
+        best = current;
+      }
+      if (urlCount === 1 && parseGermanDate(text) && text.length < 1200) {
+        return current;
+      }
+      current = current.parentElement;
+    }
+    return best || element;
+  }
+
+  function inferPseudoRowFromContainer(container, directUrl, index) {
+    const text = cleanText(container ? container.textContent : "");
+    const date = parseGermanDate(text);
+    const docTypeMatch = text.match(/\b(VERD|SV)\b/);
+    const personMatch = text.match(/\b\d{5,}\b/);
+    const companyMatch = text.match(/\bR\d+\b/);
+    const knownSubjects = [
+      "Verdienstabrechnung",
+      "Bescheinigungen f. Mitarbeiter",
+      "DEÜV-SV-Bescheinigungen",
+      "DEUEV-SV-Bescheinigungen",
+      "Elster-Lohn"
+    ];
+    const subject = knownSubjects.find((candidate) => text.toLowerCase().includes(candidate.toLowerCase())) || "Dokument";
+    const cells = container ? getCells(container) : [];
+
+    return {
+      element: container || document.body,
+      index,
+      cells,
+      company: companyMatch ? companyMatch[0] : "",
+      personNo: personMatch ? personMatch[0] : "",
+      docType: docTypeMatch ? docTypeMatch[1] : "",
+      subject,
+      date,
+      pages: "",
+      directUrl,
+      urlOnly: true,
+      rawText: text.slice(0, 500)
+    };
+  }
+
+  function extractDownloadItems(table) {
+    const rows = extractRows(table);
+    if (rows.length > 0) {
+      return rows.map((rowInfo) => {
+        const directUrl = findDirectDownloadUrl(rowInfo);
+        return directUrl ? { ...rowInfo, directUrl } : rowInfo;
+      });
+    }
+
+    const urlItems = collectOrderedDownloadUrlItemsFromElement(table);
+    return urlItems.map((item, index) => {
+      const container = findDocumentContainerForUrlElement(item.element, table);
+      return inferPseudoRowFromContainer(container, item.url, index);
+    });
+  }
+
+  function buildDiagnosticReport(reason, extra = {}) {
+    const lines = [];
+    const table = findBestTable();
+    const rows = table ? extractRows(table) : [];
+    const downloadItems = table ? extractDownloadItems(table) : [];
+    const paginator = findPaginator();
+    const pageUrls = table ? collectOrderedDownloadUrlsFromElement(table) : [];
+
+    lines.push("ADP Download Diagnose");
+    lines.push(`Erstellt: ${new Date().toISOString()}`);
+    lines.push(`Grund: ${reason || "nicht angegeben"}`);
+    lines.push(`Seite: ${location.origin}${location.pathname}`);
+    lines.push(`Seitentitel: ${document.title || ""}`);
+    lines.push(`Browser: ${navigator.userAgent}`);
+    lines.push(`Content-Script-Version: 1.3.0`);
+    lines.push("");
+
+    if (extra.error) {
+      lines.push("Fehler");
+      lines.push(`- Nachricht: ${errorMessage(extra.error)}`);
+      if (extra.error && extra.error.stack) {
+        lines.push(`- Stack: ${String(extra.error.stack).slice(0, 4000)}`);
+      }
+      lines.push("");
+    }
+
+    if (extra.summary) {
+      lines.push("Zusammenfassung");
+      for (const [key, value] of Object.entries(extra.summary)) {
+        lines.push(`- ${key}: ${value}`);
+      }
+      lines.push("");
+    }
+
+    lines.push("Erkannte Tabelle");
+    lines.push(`- Tabelle gefunden: ${table ? "ja" : "nein"}`);
+    lines.push(`- Erkannte Zeilen: ${rows.length}`);
+    lines.push(`- Paginator: ${paginator ? cleanText(paginator.textContent).slice(0, 500) : "nicht erkannt"}`);
+    lines.push(`- DocDownload-URLs in erkannter Tabelle: ${pageUrls.length}`);
+    pageUrls.slice(0, 20).forEach((url, index) => lines.push(`  ${index + 1}. ${redactSensitiveUrl(url)}`));
+    lines.push("");
+
+    lines.push("Erste erkannte Zeilen");
+    rows.slice(0, 10).forEach((rowInfo, index) => {
+      lines.push(`${index + 1}. Datum=${rowInfo.date ? rowInfo.date.iso : "nicht erkannt"}; Firma=${rowInfo.company || ""}; PersNr=${rowInfo.personNo || ""}; Typ=${rowInfo.docType || ""}; Betreff=${rowInfo.subject || ""}; Seiten=${rowInfo.pages || ""}`);
+      const rowUrls = collectDownloadUrls(rowInfo.element).map(redactSensitiveUrl);
+      lines.push(`   URLs: ${rowUrls.length ? rowUrls.join(" | ") : "keine"}`);
+      const candidates = getDownloadCandidatesForDiagnostics(rowInfo).slice(0, 4);
+      if (candidates.length) {
+        lines.push("   Klick-Kandidaten:");
+        candidates.forEach((candidate) => {
+          lines.push(`   - score=${candidate.score}, disabled=${candidate.disabled}, ${candidate.description}`);
+        });
+      }
+    });
+    if (rows.length === 0 && downloadItems.length > 0) {
+      lines.push("");
+      lines.push("Erste URL-only-Einträge");
+      downloadItems.slice(0, 10).forEach((rowInfo, index) => {
+        lines.push(`${index + 1}. Datum=${rowInfo.date ? rowInfo.date.iso : "nicht erkannt"}; Typ=${rowInfo.docType || ""}; Betreff=${rowInfo.subject || ""}; URL=${redactSensitiveUrl(rowInfo.directUrl || "")}`);
+        if (rowInfo.rawText) {
+          lines.push(`   Kontext: ${rowInfo.rawText.slice(0, 300)}`);
+        }
+      });
+    }
+    lines.push("");
+
+    if (extra.failures && extra.failures.length) {
+      lines.push("Download-Fehler");
+      extra.failures.forEach((failure, index) => {
+        const row = failure.rowInfo || {};
+        lines.push(`${index + 1}. ${row.date ? row.date.iso : "ohne Datum"} | ${row.subject || row.docType || "Zeile"}: ${errorMessage(failure.error)}`);
+        if (row.element) {
+          lines.push(`   Diagnose: ${describeDownloadProblem(row)}`);
+        }
+      });
+      lines.push("");
+    }
+
+    lines.push("Protokoll");
+    for (const entry of state.diagnostics) {
+      lines.push(`[${entry.time}] ${entry.level.toUpperCase()}: ${entry.message}`);
+    }
+
+    lines.push("");
+    lines.push("Hinweis: Token und docid in URLs werden im Diagnosebericht redigiert. Die ZIP wird lokal im Browser erzeugt.");
+    return lines.join("\n");
+  }
+
+  function makeTextReportFileName() {
+    const stamp = new Date();
+    const dateStamp = `${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, "0")}${String(stamp.getDate()).padStart(2, "0")}_${String(stamp.getHours()).padStart(2, "0")}${String(stamp.getMinutes()).padStart(2, "0")}${String(stamp.getSeconds()).padStart(2, "0")}`;
+    return `ADP_Download_Diagnose_${dateStamp}.txt`;
+  }
+
+  function makeDiagnosticZipFileName() {
+    return makeTextReportFileName().replace(/\.txt$/i, ".zip");
+  }
+
+  async function downloadDiagnosticZip(reason, extra = {}) {
+    const report = buildDiagnosticReport(reason, extra);
+    state.lastDiagnosticReport = report;
+    if (state.ui && state.ui.saveReportButton) {
+      state.ui.saveReportButton.style.display = "inline-block";
+    }
+    const zip = new ZipStore();
+    zip.addFile("ADP_Download_Diagnose.txt", new TextEncoder().encode(report));
+    downloadBlob(zip.build(), makeDiagnosticZipFileName());
+  }
+
+  function findDirectDownloadUrl(rowInfo) {
+    if (rowInfo && rowInfo.directUrl && looksLikeAdpDownloadUrl(rowInfo.directUrl)) {
+      return rowInfo.directUrl;
+    }
+    const rowUrls = collectDownloadUrls(rowInfo.element);
+    if (rowUrls.length > 0) {
+      return rowUrls[0];
+    }
+
+    // Prefer the far-right cells because the ADP table places the download icon there.
+    for (const cell of rowInfo.cells.slice(-3).reverse()) {
+      const urls = collectDownloadUrls(cell);
+      if (urls.length > 0) {
+        return urls[0];
+      }
+    }
+
+    const candidate = findDownloadCandidate(rowInfo);
+    if (candidate && candidate.type === "url" && looksLikeAdpDownloadUrl(candidate.url)) {
+      return candidate.url;
+    }
+
+    // Some component libraries render action buttons outside the logical row.
+    // If the table contains exactly one DocDownload URL per row, use the visual row order.
+    const table = findBestTable();
+    if (table) {
+      const rows = extractRows(table);
+      const pageUrls = collectOrderedDownloadUrlsFromElement(table);
+      if (pageUrls.length === rows.length && rowInfo.index >= 0 && rowInfo.index < pageUrls.length) {
+        return pageUrls[rowInfo.index];
+      }
+    }
+
+    return "";
+  }
+
+  async function fetchBytesFromUrl(url) {
+    let response;
+    try {
+      response = await fetch(url, {
+        method: "GET",
+        credentials: "include",
+        cache: "no-store",
+        headers: {
+          "Accept": "application/pdf,application/octet-stream,application/zip,*/*"
+        }
+      });
+    } catch (error) {
+      throw new Error(`fetch() fehlgeschlagen für ${redactSensitiveUrl(url)}: ${errorMessage(error)}`);
+    }
+
+    const contentType = response.headers.get("content-type") || "application/octet-stream";
+    const contentDisposition = response.headers.get("content-disposition") || "";
+    let bytes;
+    try {
+      bytes = new Uint8Array(await response.arrayBuffer());
+    } catch (error) {
+      throw new Error(`Antwort konnte nicht gelesen werden: ${errorMessage(error)}; HTTP ${response.status} ${response.statusText}; Content-Type=${contentType}`);
+    }
+
+    const sampleText = new TextDecoder("utf-8", { fatal: false }).decode(bytes.slice(0, Math.min(bytes.length, 800))).replace(/\s+/g, " ").trim();
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} ${response.statusText}; Content-Type=${contentType}; URL=${redactSensitiveUrl(response.url || url)}; Antwortanfang="${sampleText.slice(0, 300)}"`);
+    }
+    if (bytes.length === 0) {
+      throw new Error(`Leere Datei empfangen; Content-Type=${contentType}; URL=${redactSensitiveUrl(response.url || url)}`);
+    }
+
+    // A common failure mode is that the session expired and ADP returns an HTML
+    // login or error page instead of the requested PDF. Do not silently zip that.
+    const lowerType = contentType.toLowerCase();
+    if (lowerType.includes("text/html")) {
+      const lowerSample = sampleText.toLowerCase();
+      if (lowerSample.includes("<html") || lowerSample.includes("<!doctype") || lowerSample.includes("login") || lowerSample.includes("signin")) {
+        throw new Error(`ADP lieferte HTML statt eines Dokuments; vermutlich Sitzung abgelaufen, fehlende Berechtigung oder ungültiger Token. Content-Type=${contentType}; Antwortanfang="${sampleText.slice(0, 300)}"`);
+      }
+    }
+
+    return { bytes, contentType, contentDisposition, url: response.url || url };
+  }
+
+  async function loadDocumentForRow(rowInfo) {
+    const url = findDirectDownloadUrl(rowInfo);
+    if (!url) {
+      throw new Error(`kein direkter DocDownload-Link verwendbar. ${describeDownloadProblem(rowInfo)}`);
+    }
+
+    log(`URL erkannt: ${redactSensitiveUrl(url)}`);
+    const result = await fetchBytesFromUrl(url);
+    const dispositionName = parseContentDispositionFilename(result.contentDisposition);
+    const ext = dispositionName
+      ? (dispositionName.match(/\.([A-Za-z0-9]{1,8})$/)?.[1] || getExtensionFromContentType(result.contentType))
+      : getExtensionFromContentType(result.contentType) || getExtensionFromUrl(result.url);
+    const name = makeUniqueName(dispositionName || buildFallbackFileName(rowInfo, ext));
+    return { name, bytes: result.bytes };
+  }
+
+  function makeZipFileName(fromDate) {
+    const stamp = new Date();
+    const dateStamp = `${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, "0")}${String(stamp.getDate()).padStart(2, "0")}_${String(stamp.getHours()).padStart(2, "0")}${String(stamp.getMinutes()).padStart(2, "0")}`;
+    return fromDate ? `ADP_Dokumente_ab_${fromDate.iso}_${dateStamp}.zip` : `ADP_Dokumente_alle_${dateStamp}.zip`;
+  }
+
+  function downloadBlob(blob, fileName) {
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = fileName;
+    link.style.display = "none";
+    const downloadParent = document.body || document.documentElement;
+    if (!downloadParent) {
+      throw new Error("Dokument ist noch nicht bereit; ZIP-Download konnte nicht gestartet werden.");
+    }
+    downloadParent.appendChild(link);
+    link.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(objectUrl);
+      link.remove();
+    }, 30000);
+  }
+
+  async function startDownload() {
+    state.running = true;
+    state.abortRequested = false;
+    state.usedNames = new Set();
+    state.diagnostics = [];
+    state.lastDiagnosticReport = "";
+    state.ui.logBox.textContent = "";
+    state.ui.saveReportButton.style.display = "none";
+    state.ui.root.host.classList.add("adpzip-showlog");
+    setBusy(true);
+    setStatus("läuft …");
+
+    const fromDate = parseIsoDate(state.ui.dateInput.value);
+    if (state.ui.dateInput.value && !fromDate) {
+      throw new Error("Ungültiges Startdatum.");
+    }
+
+    const docs = [];
+    const failures = [];
+    let skippedByDate = 0;
+    let skippedNoDate = 0;
+    let includedWithoutDateDespiteFilter = 0;
+    let inspectedRows = 0;
+
+    log(fromDate ? `Filter: Dokumentdatum ab ${fromDate.iso}` : "Filter: kein Datum gesetzt, es werden alle erkennbaren Dokumente geladen.");
+    await waitForTable();
+    await maybeGoToFirstPage();
+
+    const seenPageSignatures = new Set();
+    for (let pageIndex = 1; pageIndex <= CFG.maxPages; pageIndex += 1) {
+      if (state.abortRequested) {
+        break;
+      }
+
+      const table = await waitForTable();
+      const signature = tableSignature();
+      if (seenPageSignatures.has(signature)) {
+        log("Seitensignatur wiederholt sich; Verarbeitung wird beendet, um eine Endlosschleife zu vermeiden.", "warn");
+        break;
+      }
+      seenPageSignatures.add(signature);
+
+      const rows = extractRows(table);
+      const pageUrls = collectOrderedDownloadUrlsFromElement(table);
+      const items = extractDownloadItems(table);
+      const range = getPaginatorRange(findPaginator());
+      const pageSummary = `${rows.length} Tabellenzeilen, ${pageUrls.length} DocDownload-Link(s), ${items.length} Download-Einträge`;
+      log(range ? `Seite ${pageIndex} (${range.start}-${range.end} von ${range.total}): ${pageSummary}.` : `Seite ${pageIndex}: ${pageSummary}.`);
+
+      for (const rowInfo of items) {
+        if (state.abortRequested) {
+          break;
+        }
+        inspectedRows += 1;
+        if (fromDate) {
+          if (!rowInfo.date) {
+            if (rowInfo.urlOnly && rowInfo.directUrl) {
+              includedWithoutDateDespiteFilter += 1;
+              log(`Kein Datum zum Link ${inspectedRows} erkannt; wird wegen URL-only-Modus trotz Datumsfilter übernommen.`, "warn");
+            } else {
+              skippedNoDate += 1;
+              continue;
+            }
+          } else if (rowInfo.date.key < fromDate.key) {
+            skippedByDate += 1;
+            continue;
+          }
+        }
+
+        const label = `${rowInfo.date ? rowInfo.date.iso : "ohne Datum"} / ${rowInfo.subject || rowInfo.docType || `Zeile ${rowInfo.index + 1}`}`;
+        try {
+          setStatus(`lade ${docs.length + 1} …`);
+          const doc = await loadDocumentForRow(rowInfo);
+          docs.push(doc);
+          log(`OK: ${label} -> ${doc.name} (${Math.round(doc.bytes.length / 1024)} KiB)`, "ok");
+        } catch (error) {
+          failures.push({ rowInfo, error });
+          log(`Fehler: ${label}: ${error && error.message ? error.message : error}`, "error");
+        }
+        await sleep(CFG.rowPauseMs);
+      }
+
+      if (state.abortRequested) {
+        break;
+      }
+
+      const nextButton = findPaginatorButton("next");
+      const currentRange = getPaginatorRange(findPaginator());
+      if (!nextButton || (currentRange && currentRange.end >= currentRange.total)) {
+        break;
+      }
+      const before = tableSignature();
+      nextButton.click();
+      const changed = await waitForTableChange(before);
+      if (!changed) {
+        log("Nächste Seite wurde angeklickt, aber die Tabelle änderte sich nicht sicher. Verarbeitung wird beendet.", "warn");
+        break;
+      }
+    }
+
+    if (docs.length === 0) {
+      const details = failures.length > 0 ? ` ${failures.length} Download-Versuche fehlgeschlagen.` : "";
+      const summary = {
+        "Geprüfte Zeilen": inspectedRows,
+        "Dateien in ZIP": docs.length,
+        "Übersprungen wegen Datum": skippedByDate,
+        "Übersprungen ohne erkennbares Datum": skippedNoDate,
+        "Ohne Datum trotz Filter aufgenommen": includedWithoutDateDespiteFilter,
+        "Download-Fehler": failures.length,
+        "Abbruch angefordert": state.abortRequested ? "ja" : "nein"
+      };
+      setStatus(failures.length ? `keine Dateien: ${failures.length} Fehler` : "keine passenden Dateien");
+      log(`Keine Dokumente übernommen. Geprüfte Zeilen: ${inspectedRows}, wegen Datum übersprungen: ${skippedByDate}, ohne Datum übersprungen: ${skippedNoDate}.${details}`, failures.length ? "error" : "warn");
+      await downloadDiagnosticZip("Keine Dokumente konnten geladen werden", { summary, failures });
+      log("Diagnose-ZIP wurde erzeugt. Diese enthält die genaue Fehlerliste und die erkannten Tabellen-/Download-Elemente.", "warn");
+      setBusy(false);
+      state.running = false;
+      return;
+    }
+
+    setStatus("erstelle ZIP …");
+    const zip = new ZipStore();
+    for (const doc of docs) {
+      zip.addFile(doc.name, doc.bytes);
+    }
+    if (failures.length > 0 || skippedByDate > 0 || skippedNoDate > 0 || includedWithoutDateDespiteFilter > 0 || state.abortRequested) {
+      const summary = {
+        "Filter ab Datum": fromDate ? fromDate.iso : "kein Filter",
+        "Geprüfte Zeilen": inspectedRows,
+        "Dateien in ZIP": docs.length,
+        "Übersprungen wegen Datum": skippedByDate,
+        "Übersprungen ohne erkennbares Datum": skippedNoDate,
+        "Ohne Datum trotz Filter aufgenommen": includedWithoutDateDespiteFilter,
+        "Download-Fehler": failures.length,
+        "Abbruch angefordert": state.abortRequested ? "ja" : "nein"
+      };
+      const report = buildDiagnosticReport("Teilweiser Download mit Bericht", { summary, failures });
+      state.lastDiagnosticReport = report;
+      if (state.ui && state.ui.saveReportButton) {
+        state.ui.saveReportButton.style.display = "inline-block";
+      }
+      zip.addFile("ADP_Download_Report.txt", new TextEncoder().encode(report));
+    }
+    const blob = zip.build();
+    const zipName = makeZipFileName(fromDate);
+    downloadBlob(blob, zipName);
+    setStatus(state.abortRequested ? `abgebrochen: ${docs.length} Dateien` : `fertig: ${docs.length} Dateien`);
+    log(`ZIP erzeugt: ${zipName} (${docs.length} Dateien).`, "ok");
+    if (failures.length > 0) {
+      log(`${failures.length} Dokument(e) konnten nicht geladen werden; Details stehen im Report in der ZIP.`, "warn");
+    }
+    setBusy(false);
+    state.running = false;
+  }
+
+  function makeCrc32Table() {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) {
+        c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      }
+      table[n] = c >>> 0;
+    }
+    return table;
+  }
+
+  const CRC32_TABLE = makeCrc32Table();
+
+  function crc32(bytes) {
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i += 1) {
+      crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  function dosDateTime(date) {
+    const year = Math.max(1980, date.getFullYear());
+    const month = date.getMonth() + 1;
+    const day = date.getDate();
+    const hours = date.getHours();
+    const minutes = date.getMinutes();
+    const seconds = Math.floor(date.getSeconds() / 2);
+    return {
+      time: ((hours << 11) | (minutes << 5) | seconds) & 0xffff,
+      date: (((year - 1980) << 9) | (month << 5) | day) & 0xffff
+    };
+  }
+
+  function makeHeader(size) {
+    const buffer = new ArrayBuffer(size);
+    return new DataView(buffer);
+  }
+
+  function viewToUint8(view) {
+    return new Uint8Array(view.buffer);
+  }
+
+  class ZipStore {
+    constructor() {
+      this.files = [];
+      this.encoder = new TextEncoder();
+    }
+
+    addFile(name, bytes, modifiedAt = new Date()) {
+      const normalizedName = String(name || "file.bin").replace(/^\/+/, "");
+      const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      this.files.push({
+        name: normalizedName,
+        nameBytes: this.encoder.encode(normalizedName),
+        data,
+        crc: crc32(data),
+        modifiedAt
+      });
+    }
+
+    build() {
+      const chunks = [];
+      const centralEntries = [];
+      let offset = 0;
+
+      for (const file of this.files) {
+        const stamp = dosDateTime(file.modifiedAt);
+        const local = makeHeader(30);
+        local.setUint32(0, 0x04034b50, true);
+        local.setUint16(4, 20, true);
+        local.setUint16(6, 0x0800, true); // UTF-8 file name flag.
+        local.setUint16(8, 0, true); // Store method, no compression.
+        local.setUint16(10, stamp.time, true);
+        local.setUint16(12, stamp.date, true);
+        local.setUint32(14, file.crc, true);
+        local.setUint32(18, file.data.length, true);
+        local.setUint32(22, file.data.length, true);
+        local.setUint16(26, file.nameBytes.length, true);
+        local.setUint16(28, 0, true);
+        chunks.push(viewToUint8(local), file.nameBytes, file.data);
+        centralEntries.push({ file, localOffset: offset });
+        offset += 30 + file.nameBytes.length + file.data.length;
+      }
+
+      const centralOffset = offset;
+      for (const entry of centralEntries) {
+        const file = entry.file;
+        const stamp = dosDateTime(file.modifiedAt);
+        const central = makeHeader(46);
+        central.setUint32(0, 0x02014b50, true);
+        central.setUint16(4, 20, true);
+        central.setUint16(6, 20, true);
+        central.setUint16(8, 0x0800, true);
+        central.setUint16(10, 0, true);
+        central.setUint16(12, stamp.time, true);
+        central.setUint16(14, stamp.date, true);
+        central.setUint32(16, file.crc, true);
+        central.setUint32(20, file.data.length, true);
+        central.setUint32(24, file.data.length, true);
+        central.setUint16(28, file.nameBytes.length, true);
+        central.setUint16(30, 0, true);
+        central.setUint16(32, 0, true);
+        central.setUint16(34, 0, true);
+        central.setUint16(36, 0, true);
+        central.setUint32(38, 0, true);
+        central.setUint32(42, entry.localOffset, true);
+        chunks.push(viewToUint8(central), file.nameBytes);
+        offset += 46 + file.nameBytes.length;
+      }
+      const centralSize = offset - centralOffset;
+
+      const end = makeHeader(22);
+      end.setUint32(0, 0x06054b50, true);
+      end.setUint16(4, 0, true);
+      end.setUint16(6, 0, true);
+      end.setUint16(8, centralEntries.length, true);
+      end.setUint16(10, centralEntries.length, true);
+      end.setUint32(12, centralSize, true);
+      end.setUint32(16, centralOffset, true);
+      end.setUint16(20, 0, true);
+      chunks.push(viewToUint8(end));
+
+      return new Blob(chunks, { type: "application/zip" });
+    }
+  }
+
+  function boot() {
+    if (!document.documentElement) {
+      setTimeout(boot, 100);
+      return;
+    }
+    installUi();
+
+    const observer = new MutationObserver(() => {
+    if (!document.getElementById("adp-zip-ui-host")) {
+      installUi();
+    }
+  });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
+  boot();
+})();
