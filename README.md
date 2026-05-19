@@ -5,10 +5,9 @@ Browser extension for `https://adpworld.adp.com/`.
 It adds a small control bar at the bottom of the ADP page, centered horizontally. The bar contains:
 
 - **Download all** button
-- Start-date picker (**from**)
+- Start-date picker (**from**) and end-date picker (**to**)
 - Cancel button while a download is running
 - Show/hide details button for the live log; it is hidden until a download starts or diagnostics exist
-- Save diagnostics button if a diagnostic report is available
 
 The extension scans the ADP document table, follows pagination, collects direct `DocDownload` links, downloads the documents with the current ADP browser session, and creates one local ZIP file in the browser.
 
@@ -37,7 +36,7 @@ Mobile browser extension support is browser- and platform-dependent and is not t
 3. Enable **Developer mode**.
 4. Remove or disable any older version of this extension.
 5. Click **Load unpacked**.
-6. Select the unpacked folder `adp-all-download-extension-v8`.
+6. Select the unpacked folder `adp-all-download-extension-v9`.
 7. Reload the ADP page.
 
 ## Installation in Firefox
@@ -47,7 +46,7 @@ For temporary development installation:
 1. Download and unzip the extension archive.
 2. Open `about:debugging#/runtime/this-firefox`.
 3. Click **Load Temporary Add-on...**.
-4. Select the `manifest.json` file inside `adp-all-download-extension-v8`.
+4. Select the `manifest.json` file inside `adp-all-download-extension-v9`.
 5. Reload the ADP page.
 
 Note: temporary Firefox add-ons are removed when Firefox is restarted. For permanent installation, the extension must be packaged and signed according to Mozilla's normal extension distribution process.
@@ -55,9 +54,11 @@ Note: temporary Firefox add-ons are removed when Firefox is restarted. For perma
 ## Usage
 
 1. Open the ADP document page that shows either the document table or the ePayslip overview card. If only the overview card is visible, the extension clicks the **All documents** / **Alle Dokumente** button first and then resumes the ZIP download automatically.
-2. Optionally select a start date in the **from** field.
-   - Empty date field: all detectable documents are downloaded.
-   - Date selected: documents with a detected document date before that date are skipped.
+2. Optionally select a date range using the **from** and **to** fields.
+   - Both fields empty: all detectable documents are downloaded.
+   - Only **from** set: documents with a detected document date before that date are skipped.
+   - Only **to** set: documents with a detected document date after that date are skipped.
+   - Both fields set: only documents with a detected document date inside the inclusive date range are downloaded.
 3. Click **Download all**.
 4. Keep the tab open while the extension scans all visible pages and downloads the files.
 5. The browser downloads a ZIP file when processing is finished.
@@ -89,7 +90,7 @@ The extension relies on the current authenticated ADP browser session. Downloads
 - a document link is generated only after a user interaction that does not expose a direct `DocDownload` URL
 - browser or corporate security settings block blob downloads
 
-When ADP exposes direct `DocDownload` links but does not expose a reliable row structure, the extension uses a URL-only mode. In that mode, if a date cannot be assigned to a link, the link is included even when a date filter is set. This conservative behavior prevents silently missing documents; the report marks such cases.
+When ADP exposes direct `DocDownload` links but does not expose a reliable row structure, the extension uses a URL-only mode. In that mode, if a date cannot be assigned to a link, the link is included even when a date-range filter is set. This conservative behavior prevents silently missing documents; the report marks such cases.
 
 ## License
 

@@ -41,6 +41,7 @@
       return {
         createdAt,
         fromDateIso: typeof parsed.fromDateIso === "string" ? parsed.fromDateIso : "",
+        toDateIso: typeof parsed.toDateIso === "string" ? parsed.toDateIso : "",
         attempts: Number.isFinite(Number(parsed.attempts)) ? Number(parsed.attempts) : 0
       };
     } catch (_error) {
@@ -48,12 +49,13 @@
     }
   }
 
-  function writePendingResume(fromDate) {
+  function writePendingResume(fromDate, toDate) {
     try {
       const existing = readPendingResume();
       const payload = {
         createdAt: Date.now(),
         fromDateIso: fromDate && fromDate.iso ? fromDate.iso : "",
+        toDateIso: toDate && toDate.iso ? toDate.iso : "",
         attempts: existing ? existing.attempts + 1 : 1
       };
       window.sessionStorage.setItem(CFG.pendingResumeKey, JSON.stringify(payload));
@@ -279,7 +281,8 @@
       return;
     }
     state.ui.button.disabled = busy;
-    state.ui.dateInput.disabled = busy;
+    state.ui.fromDateInput.disabled = busy;
+    state.ui.toDateInput.disabled = busy;
     state.ui.cancelButton.style.display = busy ? "inline-block" : "none";
     state.ui.root.host.classList.toggle("adpzip-busy", busy);
     updateDetailsButton();
@@ -392,20 +395,21 @@
       <div class="panel">
         <button id="download" type="button">Download all</button>
         <span class="hint">from</span>
-        <input id="fromDate" type="date" title="Only include documents dated on or after this date. Leave empty to download everything." />
+        <input id="fromDate" type="date" title="Only include documents dated on or after this date. Leave empty to leave the start open." />
+        <span class="hint">to</span>
+        <input id="toDate" type="date" title="Only include documents dated on or before this date. Leave empty to leave the end open." />
         <button id="cancel" class="cancel" type="button">Cancel</button>
         <button id="details" class="secondary" type="button" title="Show processing log" style="display:none">show details</button>
-        <button id="saveReport" class="secondary" type="button" style="display:none" title="Download diagnostic report as a text file">Save diagnostics</button>
         <span id="status" class="status"></span>
       </div>
       <div id="log" class="log"></div>
     `;
 
     const button = root.getElementById("download");
-    const dateInput = root.getElementById("fromDate");
+    const fromDateInput = root.getElementById("fromDate");
+    const toDateInput = root.getElementById("toDate");
     const cancelButton = root.getElementById("cancel");
     const detailsButton = root.getElementById("details");
-    const saveReportButton = root.getElementById("saveReport");
     const status = root.getElementById("status");
     const logBox = root.getElementById("log");
 
@@ -426,12 +430,8 @@
       updateDetailsButton();
     });
 
-    saveReportButton.addEventListener("click", () => {
-      const report = state.lastDiagnosticReport || buildDiagnosticReport("saved manually", {});
-      downloadBlob(new Blob([report], { type: "text/plain;charset=utf-8" }), makeTextReportFileName());
-    });
 
-    state.ui = { host, root, button, dateInput, cancelButton, detailsButton, saveReportButton, status, logBox };
+    state.ui = { host, root, button, fromDateInput, toDateInput, cancelButton, detailsButton, status, logBox };
     updateDetailsButton();
   }
 
@@ -619,7 +619,7 @@
     return candidates.length ? candidates[0].element : null;
   }
 
-  async function maybeOpenAllDocumentsView(fromDate) {
+  async function maybeOpenAllDocumentsView(fromDate, toDate) {
     if (hasUsableDocumentList()) {
       return;
     }
@@ -630,7 +630,7 @@
     }
 
     log("Opening the all-documents view …");
-    writePendingResume(fromDate);
+    writePendingResume(fromDate, toDate);
     allDocumentsButton.scrollIntoView({ block: "center", inline: "center" });
     allDocumentsButton.click();
 
@@ -1324,7 +1324,7 @@
     lines.push(`Page: ${location.origin}${location.pathname}`);
     lines.push(`Page title: ${document.title || ""}`);
     lines.push(`Browser: ${navigator.userAgent}`);
-    lines.push(`Content-Script-Version: 1.6.0`);
+    lines.push(`Content-Script-Version: 1.7.1`);
     lines.push("");
 
     if (extra.error) {
@@ -1412,9 +1412,6 @@
   async function downloadDiagnosticZip(reason, extra = {}) {
     const report = buildDiagnosticReport(reason, extra);
     state.lastDiagnosticReport = report;
-    if (state.ui && state.ui.saveReportButton) {
-      state.ui.saveReportButton.style.display = "inline-block";
-    }
     const zip = new ZipStore();
     zip.addFile("ADP_Download_Diagnostics.txt", new TextEncoder().encode(report));
     downloadBlob(zip.build(), makeDiagnosticZipFileName());
@@ -1517,10 +1514,19 @@
     return { name, bytes: result.bytes };
   }
 
-  function makeZipFileName(fromDate) {
+  function makeZipFileName(fromDate, toDate) {
     const stamp = new Date();
     const dateStamp = `${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, "0")}${String(stamp.getDate()).padStart(2, "0")}_${String(stamp.getHours()).padStart(2, "0")}${String(stamp.getMinutes()).padStart(2, "0")}`;
-    return fromDate ? `ADP_Documents_from_${fromDate.iso}_${dateStamp}.zip` : `ADP_Documents_all_${dateStamp}.zip`;
+    if (fromDate && toDate) {
+      return `ADP_Documents_${fromDate.iso}_to_${toDate.iso}_${dateStamp}.zip`;
+    }
+    if (fromDate) {
+      return `ADP_Documents_from_${fromDate.iso}_${dateStamp}.zip`;
+    }
+    if (toDate) {
+      return `ADP_Documents_until_${toDate.iso}_${dateStamp}.zip`;
+    }
+    return `ADP_Documents_all_${dateStamp}.zip`;
   }
 
   function downloadBlob(blob, fileName) {
@@ -1548,26 +1554,40 @@
     state.diagnostics = [];
     state.lastDiagnosticReport = "";
     state.ui.logBox.textContent = "";
-    state.ui.saveReportButton.style.display = "none";
     state.ui.root.host.classList.remove("adpzip-showlog");
     updateDetailsButton();
     setBusy(true);
     setStatus("running …");
 
-    const fromDate = parseIsoDate(state.ui.dateInput.value);
-    if (state.ui.dateInput.value && !fromDate) {
+    const fromDate = parseIsoDate(state.ui.fromDateInput.value);
+    const toDate = parseIsoDate(state.ui.toDateInput.value);
+    if (state.ui.fromDateInput.value && !fromDate) {
       throw new Error("Invalid start date.");
+    }
+    if (state.ui.toDateInput.value && !toDate) {
+      throw new Error("Invalid end date.");
+    }
+    if (fromDate && toDate && fromDate.key > toDate.key) {
+      throw new Error("The start date must not be later than the end date.");
     }
 
     const docs = [];
     const failures = [];
-    let skippedByDate = 0;
+    let skippedBeforeDate = 0;
+    let skippedAfterDate = 0;
     let skippedNoDate = 0;
     let includedWithoutDateDespiteFilter = 0;
     let inspectedRows = 0;
 
-    log(fromDate ? `Filter: document date from ${fromDate.iso}` : "Filter: no date set; all detectable documents will be downloaded.");
-    await maybeOpenAllDocumentsView(fromDate);
+    const filterText = fromDate && toDate
+      ? `Filter: document date from ${fromDate.iso} to ${toDate.iso}`
+      : fromDate
+        ? `Filter: document date from ${fromDate.iso}`
+        : toDate
+          ? `Filter: document date until ${toDate.iso}`
+          : "Filter: no date set; all detectable documents will be downloaded.";
+    log(filterText);
+    await maybeOpenAllDocumentsView(fromDate, toDate);
     await waitForTable();
     clearPendingResume();
     await maybeGoToFirstPage();
@@ -1598,7 +1618,7 @@
           break;
         }
         inspectedRows += 1;
-        if (fromDate) {
+        if (fromDate || toDate) {
           if (!rowInfo.date) {
             if (rowInfo.urlOnly && rowInfo.directUrl) {
               includedWithoutDateDespiteFilter += 1;
@@ -1607,8 +1627,11 @@
               skippedNoDate += 1;
               continue;
             }
-          } else if (rowInfo.date.key < fromDate.key) {
-            skippedByDate += 1;
+          } else if (fromDate && rowInfo.date.key < fromDate.key) {
+            skippedBeforeDate += 1;
+            continue;
+          } else if (toDate && rowInfo.date.key > toDate.key) {
+            skippedAfterDate += 1;
             continue;
           }
         }
@@ -1649,14 +1672,15 @@
       const summary = {
         "Inspected rows": inspectedRows,
         "Files in ZIP": docs.length,
-        "Skipped by date": skippedByDate,
+        "Skipped before start date": skippedBeforeDate,
+        "Skipped after end date": skippedAfterDate,
         "Skipped without detectable date": skippedNoDate,
         "Included without date despite filter": includedWithoutDateDespiteFilter,
         "Download errors": failures.length,
         "Cancel requested": state.abortRequested ? "yes" : "no"
       };
       setStatus(failures.length ? `no files: ${failures.length} error(s)` : "no matching files");
-      log(`No documents included. Inspected rows: ${inspectedRows}, skipped by date: ${skippedByDate}, skipped without date: ${skippedNoDate}.${details}`, failures.length ? "error" : "warn");
+      log(`No documents included. Inspected rows: ${inspectedRows}, skipped before start date: ${skippedBeforeDate}, skipped after end date: ${skippedAfterDate}, skipped without date: ${skippedNoDate}.${details}`, failures.length ? "error" : "warn");
       await downloadDiagnosticZip("No documents could be downloaded", { summary, failures });
       log("Diagnostic ZIP was created. It contains the detailed error list and detected table/download elements.", "warn");
       setBusy(false);
@@ -1669,12 +1693,14 @@
     for (const doc of docs) {
       zip.addFile(doc.name, doc.bytes);
     }
-    if (failures.length > 0 || skippedByDate > 0 || skippedNoDate > 0 || includedWithoutDateDespiteFilter > 0 || state.abortRequested) {
+    if (failures.length > 0 || skippedBeforeDate > 0 || skippedAfterDate > 0 || skippedNoDate > 0 || includedWithoutDateDespiteFilter > 0 || state.abortRequested) {
       const summary = {
-        "Date filter from": fromDate ? fromDate.iso : "no filter",
+        "Date filter from": fromDate ? fromDate.iso : "no start filter",
+        "Date filter to": toDate ? toDate.iso : "no end filter",
         "Inspected rows": inspectedRows,
         "Files in ZIP": docs.length,
-        "Skipped by date": skippedByDate,
+        "Skipped before start date": skippedBeforeDate,
+        "Skipped after end date": skippedAfterDate,
         "Skipped without detectable date": skippedNoDate,
         "Included without date despite filter": includedWithoutDateDespiteFilter,
         "Download errors": failures.length,
@@ -1682,13 +1708,10 @@
       };
       const report = buildDiagnosticReport("Partial download with report", { summary, failures });
       state.lastDiagnosticReport = report;
-      if (state.ui && state.ui.saveReportButton) {
-        state.ui.saveReportButton.style.display = "inline-block";
-      }
       zip.addFile("ADP_Download_Report.txt", new TextEncoder().encode(report));
     }
     const blob = zip.build();
-    const zipName = makeZipFileName(fromDate);
+    const zipName = makeZipFileName(fromDate, toDate);
     downloadBlob(blob, zipName);
     setStatus(state.abortRequested ? `canceled: ${docs.length} file(s)` : `done: ${docs.length} file(s)`);
     log(`ZIP created: ${zipName} (${docs.length} file(s)).`, "ok");
@@ -1833,7 +1856,10 @@
       return;
     }
     if (pending.fromDateIso) {
-      state.ui.dateInput.value = pending.fromDateIso;
+      state.ui.fromDateInput.value = pending.fromDateIso;
+    }
+    if (pending.toDateIso) {
+      state.ui.toDateInput.value = pending.toDateIso;
     }
     setStatus("resuming after opening all-documents view …");
     window.setTimeout(() => {

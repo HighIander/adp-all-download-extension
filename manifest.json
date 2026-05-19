@@ -1,16 +1,20 @@
 {
   "manifest_version": 3,
   "name": "ADP Bulk Document Downloader",
-  "version": "1.6.0",
+  "version": "1.7.1",
   "author": "Thomas Kluge",
-  "description": "Adds a button to adpworld.adp.com to download all documents from a selected date onward as a ZIP file.",
+  "description": "Adds a button to adpworld.adp.com to download documents within an optional date range as a ZIP file.",
   "host_permissions": [
     "https://adpworld.adp.com/*"
   ],
   "content_scripts": [
     {
-      "matches": ["https://adpworld.adp.com/*"],
-      "js": ["content.js"],
+      "matches": [
+        "https://adpworld.adp.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ]
